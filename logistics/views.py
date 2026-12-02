@@ -1,5 +1,4 @@
-import csv, io, secrets
-from django.core.cache import cache
+import csv, io
 from django.conf import settings
 from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
 from django.contrib.auth.password_validation import validate_password
@@ -930,37 +929,28 @@ def avatar(request):
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def otp_start(request):
-    if not settings.DEMO_ENABLED:
-        raise ValidationError(
-            "ورود پیامکی در این محیط فعال نیست. با نام کاربری و رمز وارد شوید."
-        )
-    phone = str(request.data.get("phone") or "")
-    phone = phone.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
-    if len(phone) != 11 or not phone.startswith("09") or not phone.isdigit():
-        raise ValidationError("شماره موبایل معتبر وارد کنید.")
-    user = User.objects.filter(phone=phone, role="owner", is_active=True).first()
-    if not user:
-        return Response({"detail": "اگر این شماره برای صاحب بار باشد، کد ساخته می‌شود."})
-    code = f"{secrets.randbelow(900000) + 100000}"
-    cache.set("owner-otp:" + phone, code, 120)
-    return Response({"detail": "کد آزمایشی ساخته شد.", "demo_code": code})
+    from .driver_flow import request_phone_code
+    from .models import SmsOutbox
+
+    phone = request_phone_code(request.data.get("phone"))
+    payload = {"detail": "اگر این شماره برای صاحب بار باشد، کد پیامک می‌شود."}
+    if settings.DEMO_ENABLED:
+        sms = SmsOutbox.objects.filter(phone=phone).order_by("-id").first()
+        if sms and ":" in sms.body:
+            payload["demo_code"] = sms.body.rsplit(":", 1)[-1].strip()
+            payload["detail"] = "کد آزمایشی ساخته شد."
+    return Response(payload)
 
 
 @extend_schema(request=None, responses=UserSerializer)
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def otp_confirm(request):
-    if not settings.DEMO_ENABLED:
-        raise ValidationError("ورود پیامکی در این محیط فعال نیست.")
-    phone = str(request.data.get("phone") or "")
-    phone = phone.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
-    code = str(request.data.get("code") or "")
-    if cache.get("owner-otp:" + phone) != code:
-        raise ValidationError("کد تأیید درست نیست یا منقضی شده است.")
-    user = User.objects.filter(phone=phone, role="owner", is_active=True).first()
-    if not user:
+    from .driver_flow import verify_phone_code
+
+    user = verify_phone_code(request.data.get("phone"), request.data.get("code"))
+    if user.role != "owner":
         raise ValidationError("حساب صاحب بار با این شماره پیدا نشد.")
-    cache.delete("owner-otp:" + phone)
     login(request, user)
     audit(user, "auth.otp", user)
     return Response(UserSerializer(user).data)
@@ -1398,9 +1388,10 @@ class OtpVerifyView(APIView):
         role = request.data.get("role")
         if role and role != user.role:
             return Response({"detail": "این حساب به پنل انتخاب‌شده دسترسی ندارد."}, status=403)
-        from .security import verify_login
+        if user.role not in ("owner", "driver"):
+            from .security import verify_login
 
-        verify_login(user, request.data.get("mfa", ""))
+            verify_login(user, request.data.get("mfa", ""))
         login(request, user)
         remember = request.data.get("remember") in [True, "true", "1", 1]
         request.session.set_expiry(60 * 60 * 24 * 30 if remember else 0)

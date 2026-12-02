@@ -917,6 +917,25 @@ class AuthTests(TestCase):
         self.assertEqual(r.status_code, 201)
         self.assertFalse(r.data["verified"])
 
+    def test_register_owner_and_driver_without_password(self):
+        token = self.client.get("/api/auth/csrf/").data["csrfToken"]
+        created = self.client.post(
+            "/api/auth/register/",
+            {
+                "first_name": "آرمین",
+                "last_name": "کاظمی",
+                "phone": "09123334455",
+                "role": "owner",
+            },
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        user = User.objects.get(phone="09123334455")
+        self.assertFalse(user.has_usable_password())
+        self.assertEqual(user.username, "u09123334455")
+        self.assertEqual(created.data["role"], "owner")
+
     def test_disabled_demo(self):
         self.assertFalse(self.client.get("/api/auth/csrf/").data["demo_enabled"])
 

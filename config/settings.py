@@ -186,6 +186,10 @@ EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "1") == "1"
 EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "0") == "1"
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "no-reply@localhost")
 EMAIL_TIMEOUT = 10
+SMS_USERNAME = os.getenv("SMS_USERNAME", "")
+SMS_PASSWORD = os.getenv("SMS_PASSWORD", "")
+# 577506 is the live metaTest pattern. Replace when Alamut's pattern is active.
+SMS_BODY_ID = os.getenv("SMS_BODY_ID", "577506")
 EMAIL_BACKEND = "logistics.mailbackend.OutboxBackend"
 EMAIL_FILE_PATH = BASE_DIR.parent / "runtime" / "mail"
 PASSWORD_RESET_TIMEOUT = 1800

@@ -126,6 +126,42 @@ class EditorialTests(TestCase):
             self.client.post("/api/articles/", {}, format="json").status_code, 405
         )
 
+    def test_public_category_sort_and_categories(self):
+        self.article.status = "published"
+        self.article.category = "راهنمای صاحب بار"
+        self.article.published_at = timezone.now()
+        self.article.save()
+        Article.objects.create(
+            title="راهنمای کوتاه‌تر",
+            slug="short-guide",
+            summary="خلاصه دوم",
+            body="متن " * 40,
+            category="راهنمای راننده",
+            status="published",
+            published_at=timezone.now() - timedelta(days=2),
+            created_by=self.operator,
+        )
+        listed = self.client.get("/api/articles/?category=راهنمای راننده")
+        self.assertEqual(listed.data["count"], 1)
+        self.assertEqual(listed.data["results"][0]["slug"], "short-guide")
+        names = self.client.get("/api/articles/categories/").json()
+        self.assertEqual(
+            sorted(item["name"] for item in names),
+            ["راهنمای راننده", "راهنمای صاحب بار"],
+        )
+        self.assertEqual(
+            self.client.get("/api/articles/?sort=short").data["results"][0]["slug"],
+            "short-guide",
+        )
+        self.assertEqual(
+            self.client.get("/api/articles/?sort=old").data["results"][0]["slug"],
+            "short-guide",
+        )
+        self.assertEqual(
+            self.client.get("/api/articles/?sort=nope").data["results"][0]["slug"],
+            "test-guide",
+        )
+
     def test_api_missing_route_and_session_errors_are_json(self):
         response = self.client.get("/api/definitely-missing-route/")
         self.assertEqual(response.status_code, 404)

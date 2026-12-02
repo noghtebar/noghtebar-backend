@@ -1,7 +1,10 @@
 from django.utils import timezone
 from django.db.models import Q
+from django.db.models.functions import Length
 from rest_framework import serializers, viewsets
+from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
 from .models import Article
 from .operations import OperatorOnly
 from .services import audit
@@ -71,11 +74,33 @@ class PublicArticleViewSet(viewsets.ReadOnlyModelViewSet):
         qs = Article.objects.filter(
             status="published", published_at__lte=timezone.now()
         )
-        q = self.request.query_params.get("q", "")
+        q = self.request.query_params.get("q", "")[:100]
         if q:
             qs = qs.filter(
                 Q(title__icontains=q)
                 | Q(summary__icontains=q)
                 | Q(category__icontains=q)
             )
-        return qs
+        category = self.request.query_params.get("category", "")[:60]
+        if category:
+            qs = qs.filter(category=category)
+        sort = self.request.query_params.get("sort", "")
+        if sort == "old":
+            return qs.order_by("published_at", "created_at")
+        if sort == "short":
+            return qs.annotate(length=Length("body")).order_by(
+                "length", "-published_at"
+            )
+        return qs.order_by("-published_at", "-created_at")
+
+    @action(detail=False, methods=["get"])
+    def categories(self, _request):
+        names = (
+            Article.objects.filter(
+                status="published", published_at__lte=timezone.now()
+            )
+            .order_by("category")
+            .values_list("category", flat=True)
+            .distinct()
+        )
+        return Response([{"name": name} for name in names])

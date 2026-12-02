@@ -258,7 +258,7 @@ class AlamutUserAdmin(UserAdmin):
     )
     fieldsets = UserAdmin.fieldsets + (
         (
-            "الموت",
+            "نقطه بار",
             {
                 "fields": (
                     "role",
@@ -327,8 +327,8 @@ for model in [
             },
         ),
     )
-admin.site.site_header = "مدیریت الموت"
-admin.site.site_title = "الموت"
+admin.site.site_header = "مدیریت نقطه بار"
+admin.site.site_title = "نقطه بار"
 
 
 class EditableCapabilityAdmin(CapabilityAdmin):

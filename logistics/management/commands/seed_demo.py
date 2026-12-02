@@ -21,8 +21,8 @@ class Command(BaseCommand):
         specs = [
             ("owner", "آرمان", "رضایی", "09120000001", "صنایع پارس (نمونه)"),
             ("driver", "مهدی", "احمدی", "09120000002", ""),
-            ("operator", "سارا", "محمدی", "09120000003", "الموت"),
-            ("inspector", "علی", "کریمی", "09120000004", "الموت"),
+            ("operator", "سارا", "محمدی", "09120000003", "نقطه بار"),
+            ("inspector", "علی", "کریمی", "09120000004", "نقطه بار"),
         ]
         for role, first, last, phone, company in specs:
             user, created = User.objects.get_or_create(

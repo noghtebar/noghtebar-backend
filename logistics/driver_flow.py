@@ -468,7 +468,7 @@ def request_phone_code(phone):
         code_hash=_hash(code),
         expires_at=timezone.now() + timedelta(minutes=2),
     )
-    queue_sms(phone, f"کد ورود الموت: {code}")
+    queue_sms(phone, f"کد ورود نقطه بار: {code}")
     return phone
 
 
@@ -518,7 +518,7 @@ def driver_summary(user):
         "mission_count": trips.exclude(status="cancelled").count(),
         "joined": user.date_joined,
         "rejected_documents": rejected,
-        "support_phone": getattr(settings, "SUPPORT_PHONE", "02112345678"),
+        "support_phone": getattr(settings, "SUPPORT_PHONE", "09915051383"),
     }
 
 

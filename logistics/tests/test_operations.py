@@ -108,7 +108,7 @@ class OperationsTests(TestCase):
         response.close()
         index = client.get(reverse("admin:index"))
         self.assertContains(index, "پرونده‌های در انتظار بررسی")
-        self.assertContains(index, "عملیات الموت")
+        self.assertContains(index, "عملیات نقطه بار")
         csrf = self.csrf_token(page)
         self.assertEqual(client.post(url, {"status": "approved"}).status_code, 403)
         fields = {"status": "approved", "submission": profile.submitted_at.isoformat(), "csrfmiddlewaretoken": csrf}

@@ -1,12 +1,12 @@
 {% extends "admin/base.html" %}
 {% load static %}
-{% block title %}{% if subtitle %}{{ subtitle }} | {% endif %}{{ title }} | مدیریت الموت{% endblock %}
+{% block title %}{% if subtitle %}{{ subtitle }} | {% endif %}{{ title }} | مدیریت نقطه بار{% endblock %}
 {% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'alamut/admin/admin.css' %}?v=2">{% endblock %}
 {% block branding %}
 <div id="site-name">
     <a class="alamut-brand" href="{% url 'admin:index' %}">
         <span class="alamut-mark" aria-hidden="true">ا</span>
-        <span>مدیریت الموت</span>
+        <span>مدیریت نقطه بار</span>
     </a>
 </div>
 {% if user.is_anonymous %}{% include "admin/color_theme_toggle.html" %}{% endif %}

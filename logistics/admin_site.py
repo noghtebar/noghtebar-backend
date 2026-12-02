@@ -91,7 +91,7 @@ def review_payload(form):
 
 
 class AlamutAdminSite(admin.AdminSite):
-    site_header = "مدیریت الموت"
+    site_header = "مدیریت نقطه بار"
     index_title = "پیشخوان مدیریت"
     login_form = OperatorLoginForm
     index_template = "admin/alamut_index.html"

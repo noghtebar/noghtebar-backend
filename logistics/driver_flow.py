@@ -64,6 +64,19 @@ def queue_sms(phone, body):
     SmsOutbox.objects.create(phone=phone, body=body[:500])
 
 
+def normalize_phone(phone):
+    phone = str(phone or "").strip()
+    phone = phone.translate(
+        str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+    )
+    digits = "".join(ch for ch in phone if ch.isdigit())
+    if digits.startswith("989") and len(digits) == 12:
+        digits = "0" + digits[2:]
+    elif digits.startswith("9") and len(digits) == 10:
+        digits = "0" + digits
+    return digits
+
+
 def notify_matching_drivers(shipment):
     drivers = User.objects.filter(
         role="driver",
@@ -454,7 +467,7 @@ def nearby_market(user, lat, lng, dest_province="", band=50):
 
 
 def request_phone_code(phone):
-    phone = str(phone or "").strip()
+    phone = normalize_phone(phone)
     if len(phone) != 11 or not phone.startswith("09") or not phone.isdigit():
         raise ValidationError("شماره موبایل معتبر نیست.")
     recent = PhoneLoginCode.objects.filter(
@@ -469,11 +482,24 @@ def request_phone_code(phone):
         expires_at=timezone.now() + timedelta(minutes=2),
     )
     queue_sms(phone, f"کد ورود نقطه بار: {code}")
+    if User.objects.filter(phone=phone, is_active=True).exists():
+        from .sms import send_pattern_sms
+
+        outcome = send_pattern_sms(phone, code)
+        if (
+            not outcome.get("sent")
+            and not outcome.get("skipped")
+            and not settings.DEMO_ENABLED
+        ):
+            raise ValidationError("ارسال پیامک انجام نشد. کمی بعد دوباره تلاش کنید.")
     return phone
 
 
 def verify_phone_code(phone, code):
-    phone = str(phone or "").strip()
+    phone = normalize_phone(phone)
+    code = str(code or "").strip().translate(
+        str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+    )
     record = (
         PhoneLoginCode.objects.filter(phone=phone).order_by("-created_at").first()
     )

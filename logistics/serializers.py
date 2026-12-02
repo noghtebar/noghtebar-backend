@@ -106,7 +106,8 @@ class RegistrationSerializer(serializers.ModelSerializer):
     role = serializers.ChoiceField(
         choices=[("owner", "صاحب بار"), ("driver", "راننده")]
     )
-    password = serializers.CharField(write_only=True, validators=[validate_password])
+    username = serializers.CharField(required=False, allow_blank=True)
+    password = serializers.CharField(write_only=True, required=False, allow_blank=True)
 
     class Meta:
         model = User
@@ -128,20 +129,55 @@ class RegistrationSerializer(serializers.ModelSerializer):
             )
         return value
 
+    def validate_phone(self, value):
+        if User.objects.filter(phone=value).exists():
+            raise serializers.ValidationError(
+                "این شماره قبلاً ثبت شده است. با کد پیامکی وارد شوید."
+            )
+        return value
+
     def validate(self, data):
+        password = data.get("password") or ""
+        if password:
+            validate_password(password)
+        else:
+            required = {
+                field: "این فیلد الزامی است."
+                for field in ("first_name", "last_name")
+                if not str(data.get(field) or "").strip()
+            }
+            if required:
+                raise serializers.ValidationError(required)
         if data["role"] == "driver":
             required = {
                 field: "این فیلد الزامی است."
                 for field in ("first_name", "last_name")
-                if not data.get(field)
+                if not str(data.get(field) or "").strip()
             }
             if required:
                 raise serializers.ValidationError(required)
         return data
 
+    def _username_for(self, phone):
+        base = "u" + phone
+        username = base
+        suffix = 1
+        while User.objects.filter(username=username).exists():
+            suffix += 1
+            username = f"{base}-{suffix}"
+        return username
+
     @transaction.atomic
     def create(self, data):
-        user = User.objects.create_user(**data)
+        password = data.pop("password", "") or None
+        if not str(data.get("username") or "").strip():
+            data["username"] = self._username_for(data["phone"])
+        if password:
+            user = User.objects.create_user(password=password, **data)
+        else:
+            user = User(**data)
+            user.set_unusable_password()
+            user.save()
         if user.role == "driver":
             DriverProfile.objects.create(user=user)
         return user

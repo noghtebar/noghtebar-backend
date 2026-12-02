@@ -458,7 +458,7 @@ class AccountSecurityAdmin(CapabilityAdmin):
 class ArticleAdmin(EditableCapabilityAdmin):
     capability = "content"
     serializer_class = ArticleSerializer
-    list_display = ["title", "category", "status", "published_at"]
-    list_filter = ["status", "category"]
+    list_display = ["title", "category", "status", "on_home", "published_at"]
+    list_filter = ["status", "on_home", "category"]
     search_fields = ["title", "summary"]
     prepopulated_fields = {"slug": ("title",)}

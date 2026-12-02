@@ -84,6 +84,8 @@ class PublicArticleViewSet(viewsets.ReadOnlyModelViewSet):
         category = self.request.query_params.get("category", "")[:60]
         if category:
             qs = qs.filter(category=category)
+        if self.request.query_params.get("on_home") == "1":
+            qs = qs.filter(on_home=True)
         sort = self.request.query_params.get("sort", "")
         if sort == "old":
             return qs.order_by("published_at", "created_at")

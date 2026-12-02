@@ -1397,6 +1397,7 @@ class Article(models.Model):
         default="draft",
         verbose_name="وضعیت",
     )
+    on_home = models.BooleanField(default=False, verbose_name="نمایش در صفحه اول")
     published_at = models.DateTimeField(
         null=True, blank=True, verbose_name="زمان انتشار"
     )

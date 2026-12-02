@@ -186,6 +186,14 @@ GUIDES = [
 ]
 
 
+HOME_SLUGS = {
+    "inspection-delivery",
+    "location-privacy",
+    "driver-document-guide",
+    "freight-request-checklist",
+}
+
+
 class Command(BaseCommand):
     help = "Seed published public guides, preserving existing articles."
 
@@ -203,6 +211,7 @@ class Command(BaseCommand):
                         "## " + heading + "\n" + body for heading, body in sections
                     ),
                     "status": "published",
+                    "on_home": slug in HOME_SLUGS,
                     "published_at": now - timedelta(days=index),
                 },
             )

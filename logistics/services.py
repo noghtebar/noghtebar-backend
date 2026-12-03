@@ -91,12 +91,16 @@ def owner_ready(user):
 def owner_block_message(user):
     if owner_ready(user):
         return ""
-    if not national_id_ok(user.national_id):
-        return "برای ثبت بار، کد ملی معتبر لازم است."
-    postal = user.postal_code or ""
-    if not (len(postal) == 10 and postal.isdigit()):
-        return "برای ثبت بار، کد پستی ۱۰ رقمی لازم است."
-    return "تا تأیید احراز هویت، ثبت بار ممکن نیست."
+    if not national_id_ok(user.national_id) or not (
+        len(user.postal_code or "") == 10 and (user.postal_code or "").isdigit()
+    ):
+        return "برای ثبت بار، کد ملی و کد پستی معتبر را در «پرونده و مدارک من» تکمیل کنید."
+    identity = getattr(user, "owner_identity", None)
+    if identity and identity.status == "pending":
+        return "مدارک احراز هویت در انتظار بررسی است. پس از تأیید می‌توانید بار ثبت کنید."
+    if identity and identity.status == "rejected":
+        return "برای ثبت بار، مدارک ردشده را در «پرونده و مدارک من» اصلاح کنید."
+    return "برای ثبت بار، مدارک احراز هویت را در «پرونده و مدارک من» تکمیل کنید."
 
 
 def driver_market_enabled(user):

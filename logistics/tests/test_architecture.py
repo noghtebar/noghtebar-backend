@@ -40,12 +40,19 @@ class HostIsolationTests(TestCase):
         response = self.client.post("/api/auth/logout/", HTTP_HOST="driver.example.test", HTTP_ORIGIN=ORIGINS["owner"])
         self.assertEqual(response.status_code, 403)
 
-    def test_login_and_registration_must_match_host_role(self):
-        response = self.client.post("/api/auth/login/", {"username": "owner", "password": "StrongTest!2026", "role": "owner"}, HTTP_HOST="driver.example.test")
+    def test_phone_auth_must_match_host_role(self):
+        response = self.client.post(
+            "/api/auth/otp/request/",
+            {"role": "owner", "phone": "09120008763"},
+            HTTP_HOST="driver.example.test",
+        )
         self.assertEqual(response.status_code, 403)
-        response = self.client.post("/api/auth/register/", {"username": "new-owner", "password": "StrongTest!2026", "role": "owner", "phone": "09120008763"}, HTTP_HOST="driver.example.test")
-        self.assertEqual(response.status_code, 403)
-        self.assertFalse(User.objects.filter(username="new-owner").exists())
+        self.assertFalse(User.objects.filter(phone="09120008763").exists())
+
+    def test_old_registration_endpoint_has_no_signup(self):
+        response = self.client.post("/api/auth/register/", {"role": "owner", "phone": "09120008763"}, HTTP_HOST="owner.example.test")
+        self.assertEqual(response.status_code, 410)
+        self.assertFalse(User.objects.filter(phone="09120008763").exists())
 
 
 @override_settings(MULTI_APP=False, SECURE_SSL_REDIRECT=False)

@@ -36,7 +36,9 @@ from .inspector_flow import (
     update_inspector,
 )
 from .driver_flow import (
+    PUBLIC_PHONE_ROLES,
     accept_shipment,
+    available_market_shipments,
     add_delivery_photo,
     complete_delivery,
     decline_shipment,
@@ -112,6 +114,8 @@ class LoginView(APIView):
             return Response(
                 {"detail": "این حساب به پنل انتخاب‌شده دسترسی ندارد."}, status=403
             )
+        if user.role in PUBLIC_PHONE_ROLES:
+            raise PermissionDenied("برای ورود به این پنل از کد پیامکی استفاده کنید.")
         from .security import verify_login
 
         verify_login(user, data.validated_data.get("code", ""))
@@ -125,15 +129,12 @@ class RegisterView(APIView):
     permission_classes = [AllowAny]
     throttle_classes = [LoginThrottle]
 
-    @extend_schema(request=RegistrationSerializer, responses={201: UserSerializer})
+    @extend_schema(request=None, responses={410: DetailResponse})
     def post(self, request):
-        serializer = RegistrationSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        if getattr(request, "portal_role", None) and request.portal_role != serializer.validated_data["role"]:
-            raise PermissionDenied("نقش ثبت‌نام با برنامه مطابقت ندارد.")
-        user = serializer.save()
-        login(request, user)
-        return Response(UserSerializer(user).data, status=201)
+        return Response(
+            {"detail": "برای ورود یا شروع همکاری از شماره موبایل و کد پیامکی استفاده کنید."},
+            status=410,
+        )
 
 
 @extend_schema(request=None, responses=DetailResponse)
@@ -200,8 +201,9 @@ def shipment_scope(user, market=True):
     if user.role == "owner":
         return qs.filter(owner=user)
     if user.role == "driver":
-        if market and driver_market_enabled(user):
-            return qs.filter(Q(driver=user) | Q(status="approved"))
+        if market:
+            offers = available_market_shipments(user).values("pk")
+            return qs.filter(Q(driver=user) | Q(pk__in=offers))
         return qs.filter(driver=user)
     if user.role == "inspector":
         return qs.filter(inspector=user)
@@ -218,7 +220,11 @@ class ShipmentViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return Shipment.objects.none()
-        qs = shipment_scope(self.request.user)
+        user = self.request.user
+        market = self.action in {"list", "retrieve", "accept", "decline"} or (
+            driver_market_enabled(user)
+        )
+        qs = shipment_scope(user, market=market)
         params = self.request.query_params
         if params.get("status"):
             qs = qs.filter(status=params["status"])
@@ -255,7 +261,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("ثبت بار فقط برای صاحب بار و اپراتور مجاز است.")
         blocked = owner_block_message(self.request.user)
         if blocked:
-            raise ValidationError(blocked)
+            raise ValidationError({"detail": blocked, "code": "owner_documents_required"})
         shipment = serializer.save(owner=self.request.user)
         event(shipment, self.request.user, "درخواست حمل ثبت شد و در انتظار بررسی است.")
 
@@ -925,37 +931,6 @@ def avatar(request):
     return Response(UserSerializer(request.user).data)
 
 
-@extend_schema(request=None, responses=DetailResponse)
-@api_view(["POST"])
-@permission_classes([AllowAny])
-def otp_start(request):
-    from .driver_flow import request_phone_code
-    from .models import SmsOutbox
-
-    phone = request_phone_code(request.data.get("phone"))
-    payload = {"detail": "اگر این شماره برای صاحب بار باشد، کد پیامک می‌شود."}
-    if settings.DEMO_ENABLED:
-        sms = SmsOutbox.objects.filter(phone=phone).order_by("-id").first()
-        if sms and ":" in sms.body:
-            payload["demo_code"] = sms.body.rsplit(":", 1)[-1].strip()
-            payload["detail"] = "کد آزمایشی ساخته شد."
-    return Response(payload)
-
-
-@extend_schema(request=None, responses=UserSerializer)
-@api_view(["POST"])
-@permission_classes([AllowAny])
-def otp_confirm(request):
-    from .driver_flow import verify_phone_code
-
-    user = verify_phone_code(request.data.get("phone"), request.data.get("code"))
-    if user.role != "owner":
-        raise ValidationError("حساب صاحب بار با این شماره پیدا نشد.")
-    login(request, user)
-    audit(user, "auth.otp", user)
-    return Response(UserSerializer(user).data)
-
-
 @extend_schema(request=VehicleSerializer, responses=VehicleSerializer)
 @api_view(["GET", "PUT"])
 def vehicle(request):
@@ -1357,21 +1332,28 @@ def dashboard(request):
     )
 
 
+def phone_role(request, default=None):
+    portal = getattr(request, "portal_role", None)
+    role = request.data.get("role") or portal or default
+    if role and role not in (*PUBLIC_PHONE_ROLES, User.Role.INSPECTOR):
+        raise PermissionDenied("این پنل از ورود پیامکی استفاده نمی‌کند.")
+    if portal and role != portal:
+        raise PermissionDenied("نقش با پنل انتخاب‌شده مطابقت ندارد.")
+    return role
+
+
 @method_decorator(csrf_protect, name="dispatch")
 class OtpRequestView(APIView):
     permission_classes = [AllowAny]
     throttle_classes = [LoginThrottle]
+    default_role = None
 
     @extend_schema(request=OpenApiTypes.OBJECT, responses=DetailResponse, auth=[])
     def post(self, request):
-        phone = request_phone_code(request.data.get("phone"))
-        payload = {"detail": "اگر شماره در سامانه باشد، کد تأیید پیامک می‌شود."}
-        if settings.DEMO_ENABLED:
-            from .models import SmsOutbox
-
-            sms = SmsOutbox.objects.filter(phone=phone).order_by("-id").first()
-            if sms and ":" in sms.body:
-                payload["demo_code"] = sms.body.rsplit(":", 1)[-1].strip()
+        code = request_phone_code(request.data.get("phone"), phone_role(request, self.default_role))
+        payload = {"detail": "کد تأیید برای شماره مجاز پیامک می‌شود."}
+        if settings.DEMO_ENABLED and code:
+            payload["demo_code"] = code
         return Response(payload)
 
 
@@ -1379,16 +1361,18 @@ class OtpRequestView(APIView):
 class OtpVerifyView(APIView):
     permission_classes = [AllowAny]
     throttle_classes = [LoginThrottle]
+    default_role = None
+    allow_create = True
 
     @extend_schema(request=OpenApiTypes.OBJECT, responses=UserSerializer, auth=[])
     def post(self, request):
-        user = verify_phone_code(request.data.get("phone"), request.data.get("code"))
-        if getattr(request, "portal_role", None) and request.portal_role != user.role:
-            raise PermissionDenied("این حساب به برنامهٔ انتخاب‌شده دسترسی ندارد.")
-        role = request.data.get("role")
-        if role and role != user.role:
-            return Response({"detail": "این حساب به پنل انتخاب‌شده دسترسی ندارد."}, status=403)
-        if user.role not in ("owner", "driver"):
+        user = verify_phone_code(
+            request.data.get("phone"),
+            request.data.get("code"),
+            phone_role(request, self.default_role),
+            allow_create=self.allow_create,
+        )
+        if user.role not in PUBLIC_PHONE_ROLES:
             from .security import verify_login
 
             verify_login(user, request.data.get("mfa", ""))

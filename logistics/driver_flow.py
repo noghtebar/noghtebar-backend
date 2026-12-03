@@ -3,9 +3,11 @@
 import hashlib
 import math
 import secrets
+from uuid import uuid4
 from datetime import timedelta
 
 from django.conf import settings
+from django.contrib.auth.hashers import make_password
 from django.core.signing import Signer, BadSignature
 from django.db import transaction
 from django.db.models import Q
@@ -16,6 +18,7 @@ from .models import (
     DeliveryPhoto,
     DeliveryProof,
     DriverPass,
+    DriverProfile,
     Notification,
     PhoneLoginCode,
     Shipment,
@@ -35,7 +38,7 @@ from .services import (
 )
 
 ONE_ACTIVE = "شما هم‌اکنون یک بار فعال دارید. تا پایان یا لغو آن مأموریت نمی‌توانید بار دیگری را قبول کنید."
-DOCS_REQUIRED = "تا وقتی مدارک ارسالی از پنل ادمین تأیید نشده، نمی‌توانید باری را قبول کنید."
+DOCS_REQUIRED = "برای قبول بار، ابتدا «پرونده و مدارک من» را تکمیل کنید و منتظر تأیید مدارک بمانید."
 
 
 def _hash(code):
@@ -120,7 +123,7 @@ def accept_shipment(user, shipment_id):
         raise PermissionDenied()
     driver = User.objects.select_for_update().get(pk=user.pk)
     if not driver_market_enabled(driver):
-        raise PermissionDenied(DOCS_REQUIRED)
+        raise PermissionDenied(DOCS_REQUIRED, code="driver_documents_required")
     shipment = _lock_market(shipment_id)
     if shipment.status != "approved":
         raise ValidationError("این بار دیگر قابل قبول نیست.")
@@ -385,8 +388,8 @@ def haversine(lat1, lng1, lat2, lng2):
     return 2 * radius * math.asin(math.sqrt(a))
 
 
-def shipment_origin(shipment):
-    if shipment.origin_lat is not None and shipment.origin_lng is not None:
+def shipment_origin(shipment, *, city_only=False):
+    if not city_only and shipment.origin_lat is not None and shipment.origin_lng is not None:
         return float(shipment.origin_lat), float(shipment.origin_lng)
     city = lookup(shipment.origin)
     if not city:
@@ -408,11 +411,18 @@ def route_estimate(shipment):
     return km, hours
 
 
+def available_market_shipments(user):
+    return (
+        Shipment.objects.filter(status="approved", driver__isnull=True)
+        .exclude(passes__driver=user)
+        .exclude(offer_expires_at__lt=timezone.now())
+    )
+
+
 def search_market(user, origin="", destination=""):
-    if not driver_market_enabled(user):
-        raise PermissionDenied(DOCS_REQUIRED)
-    qs = Shipment.objects.filter(status="approved").exclude(passes__driver=user)
-    qs = qs.exclude(offer_expires_at__lt=timezone.now())
+    if user.role != "driver":
+        raise PermissionDenied("بازار بار برای رانندگان است.")
+    qs = available_market_shipments(user)
     if origin:
         qs = qs.filter(origin__icontains=origin.strip())
     if destination:
@@ -428,8 +438,8 @@ def search_market(user, origin="", destination=""):
 
 
 def nearby_market(user, lat, lng, dest_province="", band=50):
-    if not driver_market_enabled(user):
-        raise PermissionDenied(DOCS_REQUIRED)
+    if user.role != "driver":
+        raise PermissionDenied("بازار بار برای رانندگان است.")
     try:
         lat = float(lat)
         lng = float(lng)
@@ -442,13 +452,9 @@ def nearby_market(user, lat, lng, dest_province="", band=50):
         band = 50
     province = lookup(dest_province)
     rows = []
-    qs = (
-        Shipment.objects.filter(status="approved")
-        .exclude(passes__driver=user)
-        .exclude(offer_expires_at__lt=timezone.now())
-    )
-    for shipment in qs[:200]:
-        origin = shipment_origin(shipment)
+    city_only = not driver_market_enabled(user)
+    for shipment in available_market_shipments(user)[:200]:
+        origin = shipment_origin(shipment, city_only=city_only)
         if not origin:
             continue
         distance = haversine(lat, lng, origin[0], origin[1])
@@ -466,54 +472,83 @@ def nearby_market(user, lat, lng, dest_province="", band=50):
     return [{"distance_km": round(distance, 1), "shipment": shipment} for distance, shipment in rows]
 
 
-def request_phone_code(phone):
+PUBLIC_PHONE_ROLES = (User.Role.OWNER, User.Role.DRIVER)
+
+
+def request_phone_code(phone, role=None):
     phone = normalize_phone(phone)
-    if len(phone) != 11 or not phone.startswith("09") or not phone.isdigit():
+    if len(phone) != 11 or not phone.startswith("09") or not phone.isascii() or not phone.isdigit():
         raise ValidationError("شماره موبایل معتبر نیست.")
+    user = User.objects.filter(phone=phone).only("role", "is_active").first()
+    role = role or (user.role if user else None)
+    if user:
+        if not user.is_active or role != user.role or role == User.Role.OPERATOR:
+            return None
+    elif role not in PUBLIC_PHONE_ROLES:
+        return None
+
+    now = timezone.now()
     recent = PhoneLoginCode.objects.filter(
-        phone=phone, created_at__gte=timezone.now() - timedelta(minutes=10)
+        phone=phone, created_at__gte=now - timedelta(minutes=10)
     ).count()
     if recent >= 5:
         raise ValidationError("تعداد درخواست کد زیاد است. کمی بعد دوباره تلاش کنید.")
     code = f"{secrets.randbelow(10000):04d}"
-    PhoneLoginCode.objects.create(
+    record = PhoneLoginCode.objects.create(
         phone=phone,
-        code_hash=_hash(code),
-        expires_at=timezone.now() + timedelta(minutes=2),
+        code_hash=_hash(f"{role}:{code}"),
+        expires_at=now + timedelta(minutes=2),
     )
     queue_sms(phone, f"کد ورود نقطه بار: {code}")
-    if User.objects.filter(phone=phone, is_active=True).exists():
-        from .sms import send_pattern_sms
+    from .sms import send_pattern_sms
 
-        outcome = send_pattern_sms(phone, code)
-        if (
-            not outcome.get("sent")
-            and not outcome.get("skipped")
-            and not settings.DEMO_ENABLED
-        ):
-            raise ValidationError("ارسال پیامک انجام نشد. کمی بعد دوباره تلاش کنید.")
-    return phone
+    outcome = send_pattern_sms(phone, code)
+    if not outcome.get("sent") and not settings.DEMO_ENABLED:
+        record.expires_at = timezone.now()
+        record.save(update_fields=["expires_at"])
+        raise ValidationError("ارسال پیامک انجام نشد. کمی بعد دوباره تلاش کنید.")
+    return code
 
 
-def verify_phone_code(phone, code):
+def verify_phone_code(phone, code, role=None, *, allow_create=False):
     phone = normalize_phone(phone)
     code = str(code or "").strip().translate(
         str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
     )
-    record = (
-        PhoneLoginCode.objects.filter(phone=phone).order_by("-created_at").first()
-    )
-    if not record or record.expires_at < timezone.now() or record.attempts >= 5:
-        raise ValidationError("کد منقضی یا نامعتبر است.")
-    record.attempts += 1
-    record.save(update_fields=["attempts"])
-    if not secrets.compare_digest(record.code_hash, _hash(str(code or "").strip())):
-        raise ValidationError("کد واردشده اشتباه است.")
-    user = User.objects.filter(phone=phone, is_active=True).first()
-    if not user:
-        raise ValidationError("حسابی با این شماره پیدا نشد. ابتدا ثبت‌نام کنید.")
-    record.delete()
-    return user
+    with transaction.atomic():
+        record = (
+            PhoneLoginCode.objects.select_for_update()
+            .filter(phone=phone)
+            .order_by("-created_at", "-pk")
+            .first()
+        )
+        now = timezone.now()
+        if not record or record.expires_at <= now or record.attempts >= 5:
+            raise ValidationError("کد منقضی یا نامعتبر است.")
+        user = User.objects.filter(phone=phone).first()
+        role = role or (user.role if user else None)
+        if secrets.compare_digest(record.code_hash, _hash(f"{role}:{code}")):
+            if user is None and allow_create and role in PUBLIC_PHONE_ROLES:
+                user, created = User.objects.get_or_create(
+                    phone=phone,
+                    defaults={
+                        "username": "u" + uuid4().hex,
+                        "role": role,
+                        "password": make_password(None),
+                    },
+                )
+                if created and role == User.Role.DRIVER:
+                    DriverProfile.objects.create(user=user)
+            if user is None or not user.is_active or role != user.role:
+                raise PermissionDenied("این حساب به پنل انتخاب‌شده دسترسی ندارد.")
+            # Keep the latest record to prevent replay and preserve the request limit.
+            record.expires_at = now
+            record.save(update_fields=["expires_at"])
+            return user
+
+        record.attempts += 1
+        record.save(update_fields=["attempts"])
+    raise ValidationError("کد واردشده اشتباه است.")
 
 
 def driver_summary(user):
@@ -532,12 +567,7 @@ def driver_summary(user):
                 {"label": doc.get_kind_display(), "note": doc.note, "kind": doc.kind}
             )
     return {
-        "offered": Shipment.objects.filter(status="approved")
-        .exclude(passes__driver=user)
-        .exclude(offer_expires_at__lt=timezone.now())
-        .count()
-        if driver_market_enabled(user)
-        else 0,
+        "offered": available_market_shipments(user).count(),
         "active": trips.filter(status__in=ACTIVE_TRIP).exclude(status="delivered").count(),
         "completed": trips.filter(status__in=["delivered", "completed"]).count(),
         "rating": round(sum(scores) / len(scores), 1) if scores else None,

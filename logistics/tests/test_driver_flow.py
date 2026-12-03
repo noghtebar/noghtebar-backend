@@ -1,4 +1,5 @@
 import tempfile
+from datetime import timedelta
 from io import BytesIO
 
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -6,7 +7,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from PIL import Image
 
-from logistics.models import SmsOutbox
+from logistics.models import SmsOutbox, User
 from logistics.tests.test_api import FreightTests
 
 
@@ -39,6 +40,53 @@ class DriverFlowTests(TestCase):
         self.assertEqual(self.post(f"shipments/{second.pk}/decline/", {}).status_code, 200)
         listed = self.client.get("/api/shipments/?tab=offered")
         self.assertNotIn(second.pk, [row["id"] for row in listed.data["results"]])
+
+    def test_phone_only_driver_can_browse_offers_but_cannot_accept(self):
+        offer = self.shipment(
+            status="approved", title="Visible offer",
+            origin_lat=32.65, origin_lng=51.67,
+            cargo_note="Private pickup notes",
+        )
+        self.shipment(status="approved", title="Expired offer", offer_expires_at=timezone.now() - timedelta(minutes=1))
+        self.shipment(status="approved", title="Assigned offer", driver=self.users["driver"])
+        self.shipment(status="pending", title="Unapproved offer")
+        driver = User.objects.create_user(username="phone-driver", phone="09120000541", role="driver")
+        self.client.force_authenticate(driver)
+
+        dashboard = self.client.get("/api/dashboard/")
+        self.assertEqual(dashboard.status_code, 200, dashboard.data)
+        self.assertEqual(dashboard.data["driver"]["offered"], 1)
+        listed = self.client.get("/api/shipments/?tab=offered")
+        self.assertEqual([row["id"] for row in listed.data["results"]], [offer.pk])
+
+        for path in (
+            f"/api/shipments/{offer.pk}/",
+            "/api/shipments/route-search/?origin=تهران",
+            "/api/shipments/nearby/?lat=35.7&lng=51.4&band=50",
+        ):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 200, response.data)
+                row = response.data if isinstance(response.data, dict) else response.data[0]
+                self.assertEqual(row["id"], offer.pk)
+                self.assertTrue(row["destination_locked"])
+                for field in (
+                    "owner", "owner_name", "recipient_phone", "origin_address",
+                    "destination_address", "origin_lat", "origin_zone", "cargo_note",
+                    "waybill", "documents", "events",
+                ):
+                    self.assertNotIn(field, row)
+        self.assertEqual(self.client.get(f"/api/shipments/{offer.pk}/messages/").status_code, 404)
+
+        blocked = self.post(f"shipments/{offer.pk}/accept/", {})
+        self.assertEqual(blocked.status_code, 403, blocked.data)
+        self.assertEqual(blocked.data["code"], "driver_documents_required")
+        self.assertIn("پرونده و مدارک من", blocked.data["detail"])
+        offer.refresh_from_db()
+        self.assertIsNone(offer.driver_id)
+
+        self.assertEqual(self.post(f"shipments/{offer.pk}/decline/", {}).status_code, 200)
+        self.assertEqual(self.client.get("/api/shipments/?tab=offered").data["count"], 0)
 
     def test_waybill_blocks_transit_until_photo(self):
         shipment = self.shipment(
@@ -97,6 +145,7 @@ class DriverFlowTests(TestCase):
         self.assertEqual(done.data["status"], "delivered")
         self.assertEqual(done.data["pod"]["photo_count"], 3)
 
+    @override_settings(DEMO_ENABLED=True, SMS_USERNAME="", SMS_PASSWORD="")
     def test_nearby_and_phone_login(self):
         self.shipment(status="approved", origin="تهران", destination="مشهد", vehicle_type="trailer")
         self.as_role("driver")

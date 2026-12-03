@@ -7,7 +7,7 @@
     {% csrf_token %}
     <input type="hidden" name="action" value="disable">
     <p><label>رمز عبور فعلی <input name="password" type="password" autocomplete="current-password" required></label></p>
-    <p><label>کد برنامهٔ رمزساز <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></label></p>
+    <p><label>کد برنامهٔ رمزساز <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9۰-۹٠-٩]{6}" required></label></p>
     <input type="submit" value="غیرفعال‌سازی ورود دومرحله‌ای">
   </form>
 {% else %}
@@ -27,7 +27,7 @@
     <form method="post">
       {% csrf_token %}
       <input type="hidden" name="action" value="enable">
-      <p><label>کد برنامهٔ رمزساز <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></label></p>
+      <p><label>کد برنامهٔ رمزساز <input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9۰-۹٠-٩]{6}" required></label></p>
       <input type="submit" value="فعال‌سازی ورود دومرحله‌ای">
     </form>
   {% endif %}

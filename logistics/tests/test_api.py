@@ -1,6 +1,7 @@
 import base64
 import tempfile, shutil
 from datetime import timedelta
+from unittest.mock import patch
 from django.test import TestCase, override_settings
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -89,6 +90,35 @@ class FreightTests(TestCase):
         self.assertTrue(Notification.objects.filter(shipment=s, user=s.owner).exists())
         self.assertTrue(AuditLog.objects.filter(action="shipment.pending").exists())
 
+    def test_phone_only_owner_can_browse_but_cannot_create_until_approved(self):
+        self.client.force_authenticate(self.other)
+        for path in ("dashboard/", "shipments/", "invoices/", "tickets/", "notifications/", "addresses/", "owner-identity/"):
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get("/api/" + path).status_code, 200)
+
+        account = self.client.get("/api/auth/me/").data
+        self.assertIn("پرونده و مدارک من", account["owner_shipment_block"])
+        blocked = self.post("shipments/", self.payload(title="Phone-only shipment"))
+        self.assertEqual(blocked.status_code, 400, blocked.data)
+        self.assertEqual(blocked.data["code"], "owner_documents_required")
+        self.assertEqual(blocked.data["detail"], account["owner_shipment_block"])
+        self.assertFalse(Shipment.objects.filter(owner=self.other).exists())
+
+        saved = self.client.patch("/api/auth/me/", {
+            "national_id": "0912000007", "postal_code": "1419733111",
+        }, format="json")
+        self.assertEqual(saved.status_code, 200, saved.data)
+        identity = OwnerIdentity.objects.create(user=self.other, id_type="national_card", status="pending")
+        self.other.refresh_from_db()
+        self.assertIn("انتظار بررسی", self.client.get("/api/auth/me/").data["owner_shipment_block"])
+        self.assertEqual(self.post("shipments/", self.payload()).status_code, 400)
+
+        identity.status = "approved"
+        identity.save(update_fields=["status"])
+        self.other.refresh_from_db()
+        self.assertEqual(self.client.get("/api/auth/me/").data["owner_shipment_block"], "")
+        self.assertEqual(self.post("shipments/", self.payload()).status_code, 201)
+
     def test_owner_cannot_impersonate_or_set_status(self):
         r = self.post(
             "shipments/",
@@ -169,7 +199,7 @@ class FreightTests(TestCase):
         self.as_role("driver")
         self.assertEqual(self.client.get(f"/api/shipments/{s.pk}/").status_code, 404)
 
-    def test_expired_driver_keeps_assigned_trip_but_loses_market(self):
+    def test_expired_driver_keeps_assigned_trip_and_can_only_preview_market(self):
         driver = self.users["driver"]
         market = self.shipment(status="approved")
         assigned = self.shipment(status="assigned", driver=driver)
@@ -179,7 +209,12 @@ class FreightTests(TestCase):
         driver.refresh_from_db()
         self.as_role("driver")
         self.assertFalse(self.client.get("/api/auth/me/").data["driver_market_enabled"])
-        self.assertEqual(self.client.get(f"/api/shipments/{market.pk}/").status_code, 404)
+        preview = self.client.get(f"/api/shipments/{market.pk}/")
+        self.assertEqual(preview.status_code, 200)
+        self.assertNotIn("recipient_phone", preview.data)
+        blocked = self.post(f"shipments/{market.pk}/accept/", {})
+        self.assertEqual(blocked.status_code, 403)
+        self.assertEqual(blocked.data["code"], "driver_documents_required")
         self.assertEqual(self.client.get(f"/api/shipments/{assigned.pk}/").status_code, 200)
 
     def test_edit_only_pending(self):
@@ -843,9 +878,9 @@ class AuthTests(TestCase):
     def setUp(self):
         cache.clear()
         self.user = User.objects.create_user(
-            username="test-owner",
+            username="test-staff",
             password="StrongTest!2026",
-            role="owner",
+            role="operator",
             phone="09120000000",
         )
         self.client = APIClient(enforce_csrf_checks=True)
@@ -854,7 +889,7 @@ class AuthTests(TestCase):
         token = self.client.get("/api/auth/csrf/").data["csrfToken"]
         return self.client.post(
             "/api/auth/login/",
-            {"username": "test-owner", "password": "StrongTest!2026", **kwargs},
+            {"username": "test-staff", "password": "StrongTest!2026", **kwargs},
             format="json",
             HTTP_X_CSRFTOKEN=token,
         )
@@ -863,7 +898,7 @@ class AuthTests(TestCase):
         self.assertEqual(
             self.client.post(
                 "/api/auth/login/",
-                {"username": "test-owner", "password": "StrongTest!2026"},
+                {"username": "test-staff", "password": "StrongTest!2026"},
             ).status_code,
             403,
         )
@@ -881,60 +916,21 @@ class AuthTests(TestCase):
         self.assertEqual(self.client.get("/api/auth/me/").status_code, 403)
 
     def test_role_mismatch(self):
-        self.assertEqual(self.login(role="operator").status_code, 403)
+        self.assertEqual(self.login(role="owner").status_code, 403)
 
     def test_invalid_password(self):
         self.assertEqual(self.login(password="bad").status_code, 400)
 
-    def test_public_registration_cannot_escalate(self):
+    def test_separate_registration_is_retired(self):
         token = self.client.get("/api/auth/csrf/").data["csrfToken"]
-        r = self.client.post(
+        response = self.client.post(
             "/api/auth/register/",
-            {
-                "username": "new",
-                "phone": "09120000001",
-                "password": "StrongRegister!2026",
-                "role": "operator",
-            },
+            {"phone": "09120000001", "role": "owner"},
             format="json",
             HTTP_X_CSRFTOKEN=token,
         )
-        self.assertEqual(r.status_code, 400)
-
-    def test_register_owner_works_unverified(self):
-        token = self.client.get("/api/auth/csrf/").data["csrfToken"]
-        r = self.client.post(
-            "/api/auth/register/",
-            {
-                "username": "new",
-                "phone": "09120000001",
-                "password": "StrongRegister!2026",
-                "role": "owner",
-            },
-            format="json",
-            HTTP_X_CSRFTOKEN=token,
-        )
-        self.assertEqual(r.status_code, 201)
-        self.assertFalse(r.data["verified"])
-
-    def test_register_owner_and_driver_without_password(self):
-        token = self.client.get("/api/auth/csrf/").data["csrfToken"]
-        created = self.client.post(
-            "/api/auth/register/",
-            {
-                "first_name": "آرمین",
-                "last_name": "کاظمی",
-                "phone": "09123334455",
-                "role": "owner",
-            },
-            format="json",
-            HTTP_X_CSRFTOKEN=token,
-        )
-        self.assertEqual(created.status_code, 201, created.data)
-        user = User.objects.get(phone="09123334455")
-        self.assertFalse(user.has_usable_password())
-        self.assertEqual(user.username, "u09123334455")
-        self.assertEqual(created.data["role"], "owner")
+        self.assertEqual(response.status_code, 410)
+        self.assertFalse(User.objects.filter(phone="09120000001").exists())
 
     def test_disabled_demo(self):
         self.assertFalse(self.client.get("/api/auth/csrf/").data["demo_enabled"])
@@ -952,3 +948,80 @@ class AuthTests(TestCase):
         for _ in range(10):
             self.login(password="bad")
         self.assertEqual(self.login(password="bad").status_code, 429)
+
+
+@override_settings(DEMO_ENABLED=True, MULTI_APP=False, SMS_USERNAME="", SMS_PASSWORD="")
+class PhoneEntryTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient(enforce_csrf_checks=True)
+
+    def otp(self, action, phone, role, **data):
+        token = self.client.get("/api/auth/csrf/").data["csrfToken"]
+        return self.client.post(
+            f"/api/auth/otp/{action}/",
+            {"phone": phone, "role": role, **data},
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+        )
+
+    def test_first_verified_phone_creates_minimal_account_then_reuses_it(self):
+        for role, phone in (("owner", "09120000981"), ("driver", "09120000982")):
+            with self.subTest(role=role):
+                cache.clear()
+                started = self.otp("request", phone, role)
+                self.assertEqual(started.status_code, 200, started.data)
+                self.assertFalse(User.objects.filter(phone=phone).exists())
+                code = started.data["demo_code"]
+                wrong = "0000" if code != "0000" else "0001"
+                self.assertEqual(self.otp("verify", phone, role, code=wrong).status_code, 400)
+                self.assertEqual(PhoneLoginCode.objects.get(phone=phone).attempts, 1)
+                result = self.otp("verify", phone, role, code=code)
+                self.assertEqual(result.status_code, 200, result.data)
+                account = User.objects.get(phone=phone)
+                self.assertEqual(account.role, role)
+                self.assertEqual((account.first_name, account.last_name), ("", ""))
+                self.assertFalse(account.has_usable_password())
+                self.assertFalse(account.verified)
+                self.assertEqual(hasattr(account, "driver_profile"), role == "driver")
+                self.assertEqual(self.client.get("/api/auth/me/").data["id"], account.pk)
+                self.client.logout()
+                self.assertEqual(self.otp("verify", phone, role, code=code).status_code, 400)
+                latest = self.otp("request", phone, role).data["demo_code"]
+                self.assertEqual(self.otp("verify", phone, role, code=latest).data["id"], account.pk)
+                self.client.logout()
+
+    @override_settings(DEMO_ENABLED=False)
+    @patch("logistics.sms.send_pattern_sms", return_value={"sent": True})
+    def test_new_phone_is_sent_a_code_without_exposing_it(self, send):
+        phone = "09120000985"
+        started = self.otp("request", phone, "driver")
+        self.assertEqual(started.status_code, 200, started.data)
+        self.assertNotIn("demo_code", started.data)
+        send.assert_called_once()
+        number, code = send.call_args.args
+        self.assertEqual(number, phone)
+        result = self.otp("verify", phone, "driver", code=code)
+        self.assertEqual(result.status_code, 200, result.data)
+
+    def test_phone_challenge_cannot_create_account_in_another_role(self):
+        phone = "09120000983"
+        code = self.otp("request", phone, "owner").data["demo_code"]
+        self.assertEqual(self.otp("verify", phone, "driver", code=code).status_code, 400)
+        self.assertFalse(User.objects.filter(phone=phone).exists())
+        self.assertEqual(self.otp("verify", phone, "owner", code=code).status_code, 200)
+        self.client.logout()
+        self.assertNotIn("demo_code", self.otp("request", phone, "driver").data)
+        self.assertEqual(self.otp("request", phone, "operator").status_code, 403)
+
+    def test_legacy_customer_password_does_not_log_in(self):
+        user = User.objects.create_user(username="old-owner", phone="09120000984", password="StrongTest!2026")
+        token = self.client.get("/api/auth/csrf/").data["csrfToken"]
+        response = self.client.post(
+            "/api/auth/login/",
+            {"username": user.username, "password": "StrongTest!2026"},
+            format="json",
+            HTTP_X_CSRFTOKEN=token,
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.client.get("/api/auth/me/").status_code, 403)

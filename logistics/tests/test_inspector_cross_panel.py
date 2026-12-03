@@ -17,6 +17,7 @@ def png():
 
 @override_settings(MEDIA_ROOT=tempfile.gettempdir() + "/alamut-inspector-flow")
 class InspectorAndCrossPanelTests(FreightTests):
+    @override_settings(DEMO_ENABLED=True, SMS_USERNAME="", SMS_PASSWORD="")
     def test_define_inspector_otp_and_photo_keeps_checklist(self):
         self.as_role("operator")
         created = self.post(

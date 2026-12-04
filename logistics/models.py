@@ -981,6 +981,7 @@ class DriverProfile(models.Model):
     national_id = models.CharField(
         max_length=10, blank=True, db_index=True, verbose_name="کد ملی"
     )
+    license_number = models.CharField(max_length=10, blank=True, verbose_name="شمارهٔ گواهینامه")
     birth_date = models.DateField(null=True, blank=True, verbose_name="تاریخ تولد")
     license_expiry = models.DateField(
         null=True, blank=True, verbose_name="پایان اعتبار گواهینامه"
@@ -1047,6 +1048,7 @@ class DriverCredential(models.Model):
         ("shenasnameh", "شناسنامه"),
         ("shenasnameh_selfie", "سلفی با شناسنامه"),
         ("license", "گواهینامه"),
+        ("license_selfie", "سلفی با گواهینامه"),
         ("vehicle_card", "کارت خودرو"),
         ("insurance", "بیمه‌نامه خودرو"),
         ("smart_card", "کارت هوشمند"),

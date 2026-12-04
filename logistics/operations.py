@@ -19,6 +19,7 @@ from .models import *
 from .services import audit, notify
 from .permissions import RolePermission
 
+LICENSE_CREDENTIALS = {"license", "license_selfie"}
 BASE_CREDENTIALS = {"license", "vehicle_card", "insurance"}
 IDENTITY_PAIRS = (
     frozenset({"national_card", "national_card_selfie"}),
@@ -27,8 +28,14 @@ IDENTITY_PAIRS = (
 REQUIRED_CREDENTIALS = BASE_CREDENTIALS | {"national_card", "national_card_selfie"}
 
 
-def missing_credentials(kinds):
+def required_credentials(profile):
+    return LICENSE_CREDENTIALS if profile.license_number else REQUIRED_CREDENTIALS
+
+
+def missing_credentials(kinds, profile):
     kinds = set(kinds)
+    if profile.license_number:
+        return LICENSE_CREDENTIALS - kinds
     missing = set(BASE_CREDENTIALS - kinds)
     if not any(pair <= kinds for pair in IDENTITY_PAIRS):
         missing.add("identity")
@@ -72,7 +79,44 @@ def validate_upload(file):
     return file
 
 
+def validate_identity_image(file):
+    formats = {"jpg": "JPEG", "jpeg": "JPEG", "png": "PNG", "webp": "WEBP"}
+    expected = formats.get(file.name.rsplit(".", 1)[-1].lower()) if file else None
+    if expected:
+        try:
+            with Image.open(file, formats=[expected]) as image:
+                if image.width * image.height > 30_000_000:
+                    raise ValueError()
+                image.verify()
+            return file
+        except (OSError, ValueError, Image.DecompressionBombError):
+            pass
+        finally:
+            file.seek(0)
+    raise ValidationError("تصویر معتبر JPG، PNG یا WEBP انتخاب کنید.")
+
+
 class ProfileSerializer(serializers.ModelSerializer):
+    first_name = serializers.CharField(write_only=True, max_length=150, required=False)
+    last_name = serializers.CharField(write_only=True, max_length=150, required=False)
+
+    def validate_license_number(self, value):
+        if len(value) != 10 or not value.isascii() or not value.isdigit():
+            raise serializers.ValidationError("شماره گواهینامه باید ۱۰ رقم باشد.")
+        return value
+
+    def update(self, instance, validated_data):
+        names = {
+            key: validated_data.pop(key)
+            for key in ("first_name", "last_name")
+            if key in validated_data
+        }
+        if names:
+            for key, value in names.items():
+                setattr(instance.user, key, value)
+            instance.user.save(update_fields=names.keys())
+        return super().update(instance, validated_data)
+
     class Meta:
         model = DriverProfile
         exclude = ["user"]
@@ -143,11 +187,12 @@ def profile_data(user):
     return {
         "user": UserSerializer(user).data,
         "profile": ProfileSerializer(profile).data,
+        "submission": profile.submitted_at.isoformat() if profile.submitted_at else None,
         "vehicle": VehicleSerializer(user.vehicle).data
         if hasattr(user, "vehicle")
         else None,
         "documents": [credential_data(d) for d in user.credentials.all()],
-        "required_documents": list(sorted(BASE_CREDENTIALS)),
+        "required_documents": list(sorted(LICENSE_CREDENTIALS if profile.license_number else BASE_CREDENTIALS)),
         "identity_options": [sorted(pair) for pair in IDENTITY_PAIRS],
         "avatar_url": profile.avatar.url if profile.avatar else "",
     }
@@ -178,9 +223,15 @@ def onboarding(request, driver_id=None):
         with transaction.atomic():
             user = User.objects.select_for_update().get(pk=user.pk)
             profile, _ = DriverProfile.objects.get_or_create(user=user)
+            if profile.status in ("submitted", "approved"):
+                raise PermissionDenied("پروندهٔ در حال بررسی یا تأییدشده قابل تغییر نیست.")
             serializer = ProfileSerializer(profile, data=request.data, partial=True)
             serializer.is_valid(raise_exception=True)
+            previous_license = profile.license_number
             serializer.save()
+            if profile.license_number != previous_license:
+                user.credentials.filter(kind__in=LICENSE_CREDENTIALS).update(status="rejected", note="")
+            user.refresh_from_db()
             invalidate(user, profile)
             audit(user, "driver.profile", profile)
     return Response(profile_data(user))
@@ -196,7 +247,20 @@ def credential_upload(request):
     kind = request.data.get("kind")
     if kind not in dict(DriverCredential.KINDS):
         raise ValidationError("نوع مدرک معتبر نیست.")
-    file = validate_upload(request.FILES.get("file"))
+    profile, _ = DriverProfile.objects.get_or_create(user=user)
+    if profile.status in ("submitted", "approved"):
+        raise PermissionDenied("پروندهٔ در حال بررسی یا تأییدشده قابل تغییر نیست.")
+    if profile.license_number and kind not in LICENSE_CREDENTIALS:
+        raise ValidationError("عکس گواهینامه یا سلفی با گواهینامه را انتخاب کنید.")
+    if len(request.FILES.getlist("file")) != 1:
+        raise ValidationError("برای هر بخش یک تصویر انتخاب کنید.")
+    raw_file = request.FILES["file"]
+    file = (
+        validate_identity_image(raw_file)
+        if profile.license_number or kind == "license_selfie"
+        else validate_upload(raw_file)
+    )
+    previous = user.credentials.filter(kind=kind).first()
     doc, _ = DriverCredential.objects.update_or_create(
         driver=user,
         kind=kind,
@@ -207,7 +271,8 @@ def credential_upload(request):
             "note": "",
         },
     )
-    profile, _ = DriverProfile.objects.get_or_create(user=user)
+    if previous and previous.file.name != doc.file.name:
+        transaction.on_commit(lambda: previous.file.delete(save=False))
     invalidate(user, profile)
     audit(user, "credential.upload", doc)
     return Response(credential_data(doc), status=201)
@@ -249,7 +314,8 @@ def credential_download(request, pk):
         raise PermissionDenied()
     try:
         return FileResponse(
-            doc.file.open("rb"), as_attachment=True, filename=doc.original_name
+            doc.file.open("rb"), as_attachment=request.query_params.get("preview") != "1",
+            filename=doc.original_name, headers={"Cache-Control": "private, no-store"}
         )
     except FileNotFoundError as error:
         from rest_framework.exceptions import NotFound
@@ -271,30 +337,26 @@ def onboarding_submit(request):
         raise ValidationError(
             "برای بررسی دوباره، ابتدا اطلاعات یا مدارک را به‌روز کنید."
         )
-    fields = [
-        "national_id",
-        "birth_date",
-        "license_expiry",
-        "insurance_expiry",
-        "emergency_name",
-        "emergency_phone",
-        "address",
-    ]
-    if any(not getattr(p, key) for key in fields):
-        raise ValidationError("تمام اطلاعات هویتی و تماس اضطراری را تکمیل کنید.")
-    if not hasattr(user, "vehicle"):
+    if p.license_number:
+        if not (p.national_id and user.first_name.strip() and user.last_name.strip()):
+            raise ValidationError("اطلاعات هویتی را تکمیل کنید.")
+    elif not all((p.national_id, p.birth_date, p.license_expiry, p.insurance_expiry,
+                  p.emergency_name, p.emergency_phone, p.address)):
+        raise ValidationError("اطلاعات هویتی را تکمیل کنید.")
+    vehicle = getattr(user, "vehicle", None)
+    if not vehicle or (p.license_number and not (
+        vehicle.tractor_type and vehicle.trailer_type and vehicle.smart_card_number
+        and vehicle.license_number == p.license_number
+    )):
         raise ValidationError("اطلاعات خودرو را تکمیل کنید.")
     valid_uploads = user.credentials.exclude(status="rejected").values_list(
         "kind", flat=True
     )
-    if missing_credentials(valid_uploads):
-        raise ValidationError(
-            "مدارک خودرو و یکی از دو مدرک هویتی (کارت ملی یا شناسنامه، هر کدام با سلفی) را بارگذاری کنید."
-        )
-    if (
-        p.license_expiry <= timezone.localdate()
-        or p.insurance_expiry <= timezone.localdate()
-    ):
+    if missing_credentials(valid_uploads, p):
+        raise ValidationError("هر دو عکس گواهینامه را بارگذاری کنید." if p.license_number
+                              else "مدارک خودرو و مدارک هویتی را تکمیل کنید.")
+    if ((p.license_expiry and p.license_expiry <= timezone.localdate())
+        or (not p.license_number and p.insurance_expiry <= timezone.localdate())):
         raise ValidationError("مدارک منقضی شده‌اند.")
     claims = list(
         DriverProfile.objects.select_for_update()
@@ -379,13 +441,14 @@ def review_driver(request, driver_id):
         accepted = set(
             user.credentials.filter(status="approved").values_list("kind", flat=True)
         )
-        if missing_credentials(accepted):
+        if missing_credentials(accepted, profile):
             raise ValidationError("تمام مدارک الزامی باید جداگانه تأیید شوند.")
         if (
-            not profile.license_expiry
-            or not profile.insurance_expiry
-            or min(profile.license_expiry, profile.insurance_expiry)
-            <= timezone.localdate()
+            (profile.license_expiry and profile.license_expiry <= timezone.localdate())
+            or (not profile.license_number and (
+                not profile.license_expiry or not profile.insurance_expiry
+                or profile.insurance_expiry <= timezone.localdate()
+            ))
         ):
             raise ValidationError("اعتبار مدارک پایان یافته است.")
     profile.status = outcome
@@ -396,7 +459,8 @@ def review_driver(request, driver_id):
     user.save(update_fields=["verified"])
     audit(request.user, "driver.review", profile, {"status": outcome})
     Notification.objects.create(
-        user=user, title="پرونده رانندگی: " + profile.get_status_display()
+        user=user, kind="document", title="پرونده رانندگی: " + profile.get_status_display(),
+        body="مدارک شما تأیید شد و می‌توانید بار قبول کنید." if outcome == "approved" else profile.review_note[:500],
     )
     return Response(profile_data(user))
 

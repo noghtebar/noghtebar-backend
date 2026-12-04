@@ -1,6 +1,7 @@
 from datetime import timedelta
 from unittest.mock import patch
 import pyotp
+from django.conf import settings
 from django.test import TestCase, Client, override_settings
 from django.core.cache import cache
 from django.urls import reverse
@@ -107,6 +108,39 @@ class DjangoOperationsTests(TestCase):
         lead = Lead.objects.get(name="Test lead")
         self.assertEqual(lead.created_by, self.operator)
         self.assertTrue(AuditLog.objects.filter(action="lead.create", object_id=str(lead.pk)).exists())
+
+    def test_admin_remember_device_and_logout(self):
+        login_url = reverse("admin:login")
+        self.client.logout()
+        login_page = self.client.get(login_url)
+        self.assertContains(login_page, 'name="remember"')
+        self.assertContains(login_page, 'id="id_remember" checked')
+        credentials = {"username": self.operator.username, "password": "StrongTest!2026"}
+
+        for remember in (True, False):
+            with self.subTest(remember=remember):
+                form = {**credentials, **({"remember": "on"} if remember else {})}
+                response = self.client.post(login_url, form)
+                self.assertEqual(response.status_code, 302)
+                cookie = response.cookies[settings.SESSION_COOKIE_NAME]
+                self.assertEqual(cookie["max-age"], settings.REMEMBER_SESSION_AGE if remember else "")
+                index = self.client.get(reverse("admin:index"))
+                self.assertContains(index, "confirm-logout.js")
+                self.client.post(reverse("admin:logout"))
+                self.assertEqual(self.client.get(reverse("admin:index")).status_code, 302)
+
+    def test_operator_api_login_honors_remember_when_selected(self):
+        self.client.logout()
+        credentials = {"username": self.operator.username, "password": "StrongTest!2026"}
+        for remember in (True, False):
+            with self.subTest(remember=remember):
+                cache.clear()
+                response = self.client.post("/api/auth/login/", {**credentials, "remember": remember},
+                                            content_type="application/json")
+                self.assertEqual(response.status_code, 200, response.data)
+                cookie = response.cookies[settings.SESSION_COOKIE_NAME]
+                self.assertEqual(cookie["max-age"], settings.REMEMBER_SESSION_AGE if remember else "")
+                self.client.logout()
 
     @patch("logistics.security.time.time", return_value=1_800_000_000)
     def test_admin_enrollment_protects_the_admin_login(self, mocked_time):

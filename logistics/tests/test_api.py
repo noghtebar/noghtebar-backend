@@ -1,8 +1,11 @@
 import base64
 import tempfile, shutil
 from datetime import timedelta
+from io import BytesIO
+from PIL import Image
 from unittest.mock import patch
-from django.test import TestCase, override_settings
+from django.conf import settings
+from django.test import Client, TestCase, override_settings
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
@@ -110,7 +113,7 @@ class FreightTests(TestCase):
         self.assertEqual(saved.status_code, 200, saved.data)
         identity = OwnerIdentity.objects.create(user=self.other, id_type="national_card", status="pending")
         self.other.refresh_from_db()
-        self.assertIn("انتظار بررسی", self.client.get("/api/auth/me/").data["owner_shipment_block"])
+        self.assertEqual(self.client.get("/api/auth/me/").data["owner_shipment_block"], account["owner_shipment_block"])
         self.assertEqual(self.post("shipments/", self.payload()).status_code, 400)
 
         identity.status = "approved"
@@ -592,11 +595,11 @@ class FreightTests(TestCase):
     def test_profile_role_is_readonly(self):
         r = self.client.patch(
             "/api/auth/me/",
-            {"role": "operator", "verified": True, "first_name": "Updated"},
+            {"role": "operator", "verified": True},
             format="json",
         )
         self.assertEqual(r.data["role"], "owner")
-        self.assertEqual(r.data["first_name"], "Updated")
+        self.assertEqual(r.data["first_name"], self.users["owner"].first_name)
 
     def test_password_requires_current(self):
         self.assertEqual(
@@ -820,15 +823,21 @@ class FreightTests(TestCase):
             self.post("shipments/", self.payload(title="waiting")).status_code,
             400,
         )
-        identity.status = "rejected"
+        identity.status = "missing"
         identity.save(update_fields=["status"])
+        saved_profile = self.client.patch(
+            "/api/auth/me/", {"last_name": "Test"}, format="json",
+        )
+        self.assertEqual(saved_profile.status_code, 200, saved_profile.data)
         saved = self.client.post(
             "/api/owner-identity/",
             {"id_type": "national_card"},
             format="json",
         )
         self.assertIn(saved.status_code, (200, 201), saved.data)
-        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+        output = BytesIO()
+        Image.new("RGB", (2, 2), "white").save(output, format="PNG")
+        png = output.getvalue()
         document = self.client.post(
             f"/api/owner-identity/{identity.id}/files/",
             {
@@ -838,6 +847,7 @@ class FreightTests(TestCase):
             format="multipart",
         )
         self.assertEqual(document.status_code, 200, document.data)
+        self.assertEqual(document.data["status"], "missing")
         selfie = self.client.post(
             f"/api/owner-identity/{identity.id}/files/",
             {
@@ -848,14 +858,34 @@ class FreightTests(TestCase):
         )
         self.assertEqual(selfie.status_code, 200, selfie.data)
         self.assertEqual(selfie.data["status"], "pending")
-        self.as_role("operator")
-        reviewed = self.client.post(
-            f"/api/owner-identity/{identity.id}/review/",
-            {"status": "approved", "note": "ok"},
-            format="json",
+        self.assertEqual(self.client.patch("/api/auth/me/", {"postal_code": "1230000400"}, format="json").status_code, 403)
+        operator = self.users["operator"]
+        operator.is_staff = True
+        operator.capabilities = ["verification"]
+        operator.save(update_fields=["is_staff", "capabilities"])
+        admin_client = Client()
+        admin_client.force_login(operator)
+        review_url = f"/django-admin/logistics/owneridentity/{identity.pk}/change/"
+        admin_page = admin_client.get(review_url)
+        self.assertEqual(admin_page.status_code, 200)
+        self.assertContains(admin_page, "پیش‌نمایش تصویر", count=2)
+        reviewed = admin_client.post(
+            review_url, {"status": "approved", "note": "ok",
+                         "submission": admin_page.context_data["submission"]},
         )
-        self.assertEqual(reviewed.status_code, 200, reviewed.data)
-        self.assertEqual(reviewed.data["status"], "approved")
+        self.assertEqual(reviewed.status_code, 302)
+        identity.refresh_from_db()
+        self.assertEqual(identity.status, "approved")
+        self.users["owner"].refresh_from_db()
+        self.as_role("owner")
+        self.assertTrue(Notification.objects.filter(user=self.users["owner"], kind="document").exists())
+        self.assertEqual(self.client.patch("/api/auth/me/", {"first_name": "Changed"}, format="json").status_code, 403)
+        shipment = self.post("shipments/", self.payload(title="Approved owner"))
+        self.assertEqual(shipment.status_code, 201, shipment.data)
+        preview = self.client.get(document.data["files"][0]["url"] + "?preview=1")
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(b"".join(preview.streaming_content), png)
+        preview.close()
 
     @override_settings(DEMO_ENABLED=True)
     def test_owner_otp_login(self):
@@ -990,6 +1020,24 @@ class PhoneEntryTests(TestCase):
                 latest = self.otp("request", phone, role).data["demo_code"]
                 self.assertEqual(self.otp("verify", phone, role, code=latest).data["id"], account.pk)
                 self.client.logout()
+
+    def test_remember_device_controls_otp_session_and_logout_clears_it(self):
+        User.objects.create_user(username="inspector-remember", role="inspector", phone="09120000990")
+        for role, phone in (("owner", "09120000991"), ("driver", "09120000992"), ("inspector", "09120000990")):
+            for remember in (True, False):
+                with self.subTest(role=role, remember=remember):
+                    cache.clear()
+                    code = self.otp("request", phone, role).data["demo_code"]
+                    result = self.otp("verify", phone, role, code=code, remember=remember)
+                    self.assertEqual(result.status_code, 200, result.data)
+                    cookie = result.cookies[settings.SESSION_COOKIE_NAME]
+                    self.assertTrue(cookie["httponly"])
+                    self.assertEqual(cookie["max-age"], settings.REMEMBER_SESSION_AGE if remember else "")
+                    self.assertEqual(self.client.get("/api/auth/me/").data["role"], role)
+                    csrf = self.client.get("/api/auth/csrf/").data["csrfToken"]
+                    logout = self.client.post("/api/auth/logout/", {}, HTTP_X_CSRFTOKEN=csrf)
+                    self.assertEqual(logout.status_code, 200)
+                    self.assertEqual(self.client.get("/api/auth/me/").status_code, 403)
 
     @override_settings(DEMO_ENABLED=False)
     @patch("logistics.sms.send_pattern_sms", return_value={"sent": True})

@@ -28,7 +28,7 @@ from .models import (
     Vehicle,
     Waybill,
 )
-from .places import CITIES, lookup
+from .places import CITIES, PROVINCE_CITIES, city_key, lookup
 from .services import (
     ACTIVE_TRIP,
     GPS_STATUSES,
@@ -392,7 +392,7 @@ def shipment_origin(shipment, *, city_only=False):
     if not city_only and shipment.origin_lat is not None and shipment.origin_lng is not None:
         return float(shipment.origin_lat), float(shipment.origin_lng)
     city = lookup(shipment.origin)
-    if not city:
+    if not city or city["lat"] is None or city["lng"] is None:
         return None
     return city["lat"], city["lng"]
 
@@ -403,7 +403,7 @@ def route_estimate(shipment):
         dest = (float(shipment.destination_lat), float(shipment.destination_lng))
     else:
         city = lookup(shipment.destination)
-        dest = (city["lat"], city["lng"]) if city else None
+        dest = (city["lat"], city["lng"]) if city and city["lat"] is not None and city["lng"] is not None else None
     if not origin or not dest:
         return None, None
     km = round(haversine(origin[0], origin[1], dest[0], dest[1]))
@@ -423,17 +423,24 @@ def search_market(user, origin="", destination=""):
     if user.role != "driver":
         raise PermissionDenied("بازار بار برای رانندگان است.")
     qs = available_market_shipments(user)
-    if origin:
-        qs = qs.filter(origin__icontains=origin.strip())
-    if destination:
-        city = lookup(destination.strip())
-        if city:
+    for field, query in (("origin", origin), ("destination", destination)):
+        query = query.strip()
+        if not query:
+            continue
+        province = query.removeprefix("استان ").strip()
+        cities = PROVINCE_CITIES.get(province)
+        city = lookup(query)
+        if cities and (query != province or not city or city["name"] != query):
+            names = {province}
+            for entry in cities:
+                name = entry["name"]
+                names.update((name, name.replace("\u200c", ""), name.replace("\u200c", " ")))
             qs = qs.filter(
-                Q(destination__icontains=destination.strip())
-                | Q(destination__icontains=city["province"])
+                Q(**{f"{field}__in": names})
+                | Q(**{f"{field}__icontains": "استان " + province})
             )
         else:
-            qs = qs.filter(destination__icontains=destination.strip())
+            qs = qs.filter(**{f"{field}__icontains": query})
     return qs.order_by("-created_at")[:30]
 
 
@@ -451,6 +458,7 @@ def nearby_market(user, lat, lng, dest_province="", band=50):
     if band not in (50, 100, 200, 500):
         band = 50
     province = lookup(dest_province)
+    province_name = province["province"] if province else dest_province
     rows = []
     city_only = not driver_market_enabled(user)
     for shipment in available_market_shipments(user)[:200]:
@@ -462,7 +470,6 @@ def nearby_market(user, lat, lng, dest_province="", band=50):
             continue
         if dest_province:
             dest_city = lookup(shipment.destination)
-            province_name = province["province"] if province else dest_province
             if province_name not in shipment.destination and not (
                 dest_city and dest_city["province"] == province_name
             ):
@@ -570,6 +577,7 @@ def driver_summary(user):
         "offered": available_market_shipments(user).count(),
         "active": trips.filter(status__in=ACTIVE_TRIP).exclude(status="delivered").count(),
         "completed": trips.filter(status__in=["delivered", "completed"]).count(),
+        "history": trips.filter(status__in=["delivered", "completed", "cancelled"]).count(),
         "rating": round(sum(scores) / len(scores), 1) if scores else None,
         "mission_count": trips.exclude(status="cancelled").count(),
         "joined": user.date_joined,
@@ -585,6 +593,6 @@ def places_payload(query=""):
         cities = [
             city
             for city in CITIES
-            if query in city["name"] or query in city["province"]
+            if city_key(query) in city_key(city["name"]) or city_key(query) in city_key(city["province"])
         ]
-    return {"provinces": sorted({city["province"] for city in CITIES}), "cities": cities}
+    return {"provinces": sorted(PROVINCE_CITIES), "cities": cities}

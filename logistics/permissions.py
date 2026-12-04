@@ -9,6 +9,8 @@ CAPABILITY_PATHS = [
     ("/api/operations/", "monitoring"),
     ("/api/drivers/", "verification"),
     ("/api/credentials/", "verification"),
+    ("/api/owner-identity/", "verification"),
+    ("/api/owner-kyc/", "verification"),
     ("/api/shipments/", "dispatch"),
     ("/api/documents/", "dispatch"),
     ("/api/incidents/", "dispatch"),
@@ -25,7 +27,7 @@ class RolePermission(BasePermission):
         if user.role != "operator":
             return True
         if user.is_superuser and request.path.startswith(
-            ("/api/drivers/", "/api/credentials/")
+            ("/api/drivers/", "/api/credentials/", "/api/owner-identity/", "/api/owner-kyc/")
         ):
             return True
         if request.path.startswith("/api/team/"):

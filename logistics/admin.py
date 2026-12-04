@@ -8,7 +8,7 @@ from django.utils import timezone
 from django.utils.html import format_html
 from .admin_site import OPERATION_MODELS, call_api, operation_url, review_payload
 from rest_framework.exceptions import ValidationError as ReviewValidationError
-from .operations import REQUIRED_CREDENTIALS, driver_position, review_single_credential
+from .operations import required_credentials, driver_position, review_single_credential
 from .services import audit
 from .models import *
 
@@ -106,16 +106,17 @@ class DriverProfileAdmin(CapabilityAdmin):
         driver = profile.user
         vehicle = getattr(driver, "vehicle", None)
         uploaded = {document.kind: document for document in driver.credentials.all()}
+        required = required_credentials(profile)
         documents = [
             {
                 "label": label,
-                "required": kind in REQUIRED_CREDENTIALS,
+                "required": kind in required,
                 "file": document,
                 "decision": form.get(f"document_{document.pk}") if document else "",
                 "reason": form.get(f"reason_{document.pk}", "") if document else "",
             }
             for kind, label in DriverCredential.KINDS
-            if (document := uploaded.get(kind)) or kind in REQUIRED_CREDENTIALS
+            if (document := uploaded.get(kind)) or kind in required
         ]
         return TemplateResponse(
             request,
@@ -311,7 +312,6 @@ for model in [
     ComplaintPhoto,
     ShipmentRating,
     ShipmentMessage,
-    OwnerIdentity,
     OwnerKycFile,
 ]:
     admin.site.register(
@@ -462,3 +462,47 @@ class ArticleAdmin(EditableCapabilityAdmin):
     list_filter = ["status", "on_home", "category"]
     search_fields = ["title", "summary"]
     prepopulated_fields = {"slug": ("title",)}
+
+
+@admin.register(OwnerIdentity)
+class OwnerIdentityAdmin(CapabilityAdmin):
+    capability = "verification"
+    list_display = ("user", "id_type", "status", "updated_at")
+    list_filter = ("status", "id_type")
+    list_select_related = ("user",)
+    search_fields = ("user__first_name", "user__last_name", "user__phone", "user__national_id")
+
+    def change_view(self, request, object_id, form_url="", extra_context=None):
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        identity = self.get_object(request, object_id)
+        if identity is None:
+            return super().change_view(request, object_id, form_url, extra_context)
+        if request.method == "POST":
+            result = call_api(
+                request.user,
+                f"/api/owner-identity/{identity.pk}/review/",
+                {key: request.POST.get(key, "") for key in ("status", "note", "submission")},
+            )
+            if result.status_code < 400:
+                messages.success(request, "نتیجهٔ بررسی ثبت شد و به صاحب بار اطلاع داده شد.")
+                return redirect("admin:logistics_owneridentity_change", identity.pk)
+            errors = result.data if isinstance(result.data, list) else result.data.values()
+            for error in errors:
+                messages.error(request, error)
+            identity.refresh_from_db()
+
+        from .serializers import OwnerIdentitySerializer
+
+        files = list(identity.files.all())
+        return TemplateResponse(request, "admin/alamut_owner_review.html", {
+            **self.admin_site.each_context(request),
+            **(extra_context or {}),
+            "opts": self.model._meta,
+            "title": "احراز هویت صاحب بار",
+            "identity": identity,
+            "owner": identity.user,
+            "files": files,
+            "can_review": identity.status == "pending" and len(files) == 2,
+            "submission": OwnerIdentitySerializer(identity).data["updated_at"],
+        })

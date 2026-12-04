@@ -1,0 +1,27 @@
+{% extends "admin/login.html" %}
+{% load i18n %}
+{% block content %}
+{% for error in form.non_field_errors %}<p class="errornote">{{ error }}</p>{% endfor %}
+<div id="content-main">
+    {% if user.is_authenticated %}
+    <p class="errornote">حساب فعلی اجازهٔ ورود به این بخش را ندارد.</p>
+    {% endif %}
+    <form action="{{ app_path }}" method="post" id="login-form">
+        {% csrf_token %}
+        {% for field in form %}
+        <div class="form-row{% if field.name == 'remember' %} remember-device{% endif %}">
+            {{ field.errors }}
+            {% if field.name == "remember" %}
+            <label>{{ field }} {{ field.label }}</label>
+            {% else %}
+            {{ field.label_tag }} {{ field }}
+            {% endif %}
+        </div>
+        {% endfor %}
+        <input type="hidden" name="next" value="{{ next }}">
+        {% url 'admin_password_reset' as password_reset_url %}
+        {% if password_reset_url %}<div class="password-reset-link"><a href="{{ password_reset_url }}">{% translate "Forgotten your login credentials?" %}</a></div>{% endif %}
+        <div class="submit-row"><input type="submit" value="{% translate 'Log in' %}"></div>
+    </form>
+</div>
+{% endblock %}

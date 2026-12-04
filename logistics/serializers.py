@@ -22,6 +22,7 @@ class UserSerializer(serializers.ModelSerializer):
     avatar_url = serializers.SerializerMethodField()
     kyc_status = serializers.SerializerMethodField()
     owner_shipment_block = serializers.SerializerMethodField()
+    driver_onboarding_status = serializers.SerializerMethodField()
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -36,6 +37,10 @@ class UserSerializer(serializers.ModelSerializer):
             return obj.owner_identity.status
         except OwnerIdentity.DoesNotExist:
             return "missing"
+
+    def get_driver_onboarding_status(self, obj) -> str:
+        profile = getattr(obj, "driver_profile", None) if obj.role == "driver" else None
+        return profile.status if profile else ""
 
     def get_driver_market_enabled(self, obj) -> bool:
         return driver_market_enabled(obj)
@@ -86,6 +91,7 @@ class UserSerializer(serializers.ModelSerializer):
             "vehicle",
             "kyc_status",
             "owner_shipment_block",
+            "driver_onboarding_status",
         ]
         read_only_fields = ["id", "username", "role", "verified", "capabilities"]
 

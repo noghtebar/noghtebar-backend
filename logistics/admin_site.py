@@ -2,8 +2,10 @@ import json
 from urllib.parse import urlencode
 
 from django import forms
+from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.admin.forms import AdminAuthenticationForm
+from django.contrib.auth.decorators import login_not_required
 from django.core.exceptions import PermissionDenied
 from django.db.models import Prefetch
 from django.http import Http404, JsonResponse
@@ -54,7 +56,13 @@ def operations_for(queryset, selected, limit=50):
 
 
 class OperatorLoginForm(AdminAuthenticationForm):
-    code = forms.CharField(label="کد ورود دومرحله‌ای", required=False, max_length=6)
+    code = forms.CharField(
+        label="کد ورود دومرحله‌ای", required=False, max_length=6,
+        widget=forms.TextInput(attrs={"inputmode": "numeric", "autocomplete": "one-time-code"}),
+    )
+    remember = forms.BooleanField(
+        label="منو در این دستگاه به خاطر بسپار", required=False, initial=True,
+    )
 
     def confirm_login_allowed(self, user):
         super().confirm_login_allowed(user)
@@ -94,7 +102,25 @@ class AlamutAdminSite(admin.AdminSite):
     site_header = "مدیریت نقطه بار"
     index_title = "پیشخوان مدیریت"
     login_form = OperatorLoginForm
+    login_template = "admin/alamut_login.html"
+
+    @login_not_required
+    def login(self, request, extra_context=None):
+        response = super().login(request, extra_context)
+        if request.method == "POST" and response.status_code == 302 and self.has_permission(request):
+            remember = self.login_form.base_fields["remember"].clean(request.POST.get("remember"))
+            request.session.set_expiry(settings.REMEMBER_SESSION_AGE if remember else 0)
+        return response
+
     index_template = "admin/alamut_index.html"
+
+    def each_context(self, request):
+        phone = settings.SUPPORT_PHONE
+        return {
+            **super().each_context(request),
+            "support_phone": phone,
+            "support_phone_display": phone.translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")),
+        }
 
     def get_urls(self):
         return [

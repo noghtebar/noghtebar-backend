@@ -88,6 +88,29 @@ class DriverFlowTests(TestCase):
         self.assertEqual(self.post(f"shipments/{offer.pk}/decline/", {}).status_code, 200)
         self.assertEqual(self.client.get("/api/shipments/?tab=offered").data["count"], 0)
 
+    def test_mission_tabs_and_province_route_filter(self):
+        from_qom = self.shipment(status="approved", origin="قم", destination="چالوس")
+        from_tehran = self.shipment(status="approved", origin="تهران", destination="ساری")
+        self.shipment(status="approved", origin="قم", destination="یزد")
+        active = self.shipment(status="assigned", driver=self.users["driver"])
+        cancelled = self.shipment(status="cancelled", driver=self.users["driver"])
+        delivered = self.shipment(status="delivered", driver=self.users["driver"])
+        self.as_role("driver")
+        path = "/api/shipments/route-search/"
+        province = self.client.get(path, {"destination": "استان مازندران"})
+        self.assertEqual({row["id"] for row in province.data}, {from_qom.pk, from_tehran.pk})
+        city = self.client.get(path, {"destination": "ساری"})
+        self.assertEqual([row["id"] for row in city.data], [from_tehran.pk])
+        both = self.client.get(path, {"origin": "قم", "destination": "استان مازندران"})
+        self.assertEqual([row["id"] for row in both.data], [from_qom.pk])
+
+        listed = self.client.get("/api/shipments/?tab=active")
+        self.assertEqual([row["id"] for row in listed.data["results"]], [active.pk])
+        listed = self.client.get("/api/shipments/?tab=history")
+        self.assertEqual({row["id"] for row in listed.data["results"]}, {cancelled.pk, delivered.pk})
+        summary = self.client.get("/api/dashboard/").data["driver"]
+        self.assertEqual((summary["active"], summary["history"]), (1, 2))
+
     def test_waybill_blocks_transit_until_photo(self):
         shipment = self.shipment(
             status="arrived_pickup",

@@ -139,3 +139,117 @@ div.breadcrumbs, nav.breadcrumbs { font-size: .875rem; line-height: 1.8; }
     .alamut-review :is(select, input[type="text"], textarea) { font-size: 16px; }
     .alamut-primary { width: 100%; }
 }
+
+.login #login-form .remember-device label {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 0;
+    white-space: normal;
+}
+.login #login-form .remember-device input {
+    margin: 0;
+    accent-color: var(--button-bg);
+}
+
+@supports (appearance: base-select) and selector(::picker(select)) {
+    select:not([multiple]):not([size]),
+    select:not([multiple]):not([size])::picker(select) {
+        appearance: base-select;
+    }
+    select::picker(select) {
+        max-block-size: min(16rem, 42dvh);
+        max-inline-size: calc(100vw - 24px);
+        overflow: auto;
+        overscroll-behavior: contain;
+        padding: 4px;
+        border: 1px solid var(--border-color);
+        border-radius: 9px;
+        background: var(--body-bg);
+        color: var(--body-fg);
+        box-shadow: 0 8px 24px #132d2726;
+    }
+    select:open option {
+        min-block-size: 36px;
+        padding: 6px 9px;
+        border-radius: 6px;
+    }
+    select:open option:is(:checked, :hover, :focus-visible) {
+        background: var(--selected-bg);
+    }
+}
+
+#support-contact-trigger {
+    position: fixed;
+    z-index: 36;
+    left: max(16px, calc(12px + env(safe-area-inset-left)));
+    bottom: calc(16px + env(safe-area-inset-bottom));
+    display: grid;
+    place-items: center;
+    width: 56px;
+    height: 56px;
+    padding: 0;
+    border: 1px solid #ffffff70;
+    border-radius: 50%;
+    background: #188343;
+    color: #fff;
+    box-shadow: 0 8px 24px #123c2938;
+    font: 28px/1 Arial, sans-serif;
+    cursor: pointer;
+}
+#support-contact-trigger:hover {
+    background: #116d38;
+}
+body:has(#support-contact-dialog[open]) {
+    overflow: hidden;
+}
+#support-contact-dialog {
+    position: fixed;
+    inset: 0;
+    box-sizing: border-box;
+    margin: auto;
+    width: calc(100% - 32px);
+    max-width: 390px;
+    padding: clamp(18px, 4vw, 28px);
+    border: 1px solid var(--border-color);
+    border-radius: 18px;
+    background: var(--body-bg);
+    color: var(--body-fg);
+}
+#support-contact-dialog::backdrop {
+    background: #112b2d9c;
+    backdrop-filter: blur(8px);
+}
+#support-contact-dialog header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 18px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--hairline-color);
+}
+#support-contact-dialog h2 {
+    margin: 0;
+    font-size: 19px;
+}
+#support-contact-dialog button {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-size: 24px;
+    cursor: pointer;
+}
+#support-contact-dialog > div {
+    text-align: center;
+}
+#support-contact-dialog a {
+    display: inline-block;
+    padding: 6px clamp(12px, 4vw, 20px);
+    border-radius: 999px;
+    background: #e7f5eb;
+    color: #146836;
+    font-size: clamp(22px, 7vw, 32px);
+    font-weight: 800;
+    white-space: nowrap;
+}

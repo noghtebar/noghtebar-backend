@@ -542,20 +542,21 @@ class OperationsTests(TestCase):
             403,
         )
 
-    def test_update_invalidates_approval(self):
+    def test_approved_driver_profile_is_locked(self):
         self.prepare()
         self.review()
         self.client.force_authenticate(self.driver)
-        self.put_profile(address="Updated test address")
+        response = self.put_profile(address="Updated test address")
+        self.assertEqual(response.status_code, 403, response.data)
         self.driver.refresh_from_db()
-        self.assertFalse(self.driver.verified)
-        self.assertEqual(self.driver.driver_profile.status, "draft")
+        self.assertTrue(self.driver.verified)
+        self.assertEqual(self.driver.driver_profile.status, "approved")
 
-    def test_vehicle_change_invalidates_approval(self):
+    def test_approved_driver_vehicle_is_locked(self):
         self.prepare()
         self.review()
         self.client.force_authenticate(self.driver)
-        self.client.put(
+        response = self.client.put(
             "/api/vehicle/",
             {
                 "kind": "truck",
@@ -566,20 +567,56 @@ class OperationsTests(TestCase):
             },
             format="json",
         )
+        self.assertEqual(response.status_code, 403, response.data)
         self.driver.refresh_from_db()
-        self.assertFalse(self.driver.verified)
+        self.assertTrue(self.driver.verified)
 
-    def test_document_change_invalidates_approval(self):
+    def test_approved_driver_documents_are_locked(self):
         self.prepare()
         self.review()
         self.client.force_authenticate(self.driver)
-        self.client.post(
+        response = self.client.post(
             "/api/onboarding/documents/",
             {"kind": "license", "file": self.image()},
             format="multipart",
         )
+        self.assertEqual(response.status_code, 403, response.data)
         self.driver.refresh_from_db()
-        self.assertFalse(self.driver.verified)
+        self.assertTrue(self.driver.verified)
+
+    def test_driver_identity_and_license_photos_are_enough_for_approval(self):
+        response = self.client.patch(
+            "/api/onboarding/",
+            {"first_name": "Test", "last_name": "Driver", "national_id": "0000000019",
+             "license_number": "0123456789"}, format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["user"]["first_name"], "Test")
+        response = self.client.put(
+            "/api/vehicle/",
+            {"kind": "truck", "plate": "12ب34567", "capacity": 10, "license_number": "0123456789",
+             "tractor_type": "single_truck", "trailer_type": "open", "smart_card_number": "1234567"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        response = self.client.post("/api/onboarding/documents/",
+                                    {"kind": "license", "file": self.image()}, format="multipart")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(self.post("onboarding/submit/", {}).status_code, 400)
+        response = self.client.post("/api/onboarding/documents/",
+                                    {"kind": "license_selfie", "file": self.image()}, format="multipart")
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(self.post("onboarding/submit/", {}).status_code, 200)
+        self.assertEqual(self.put_profile().status_code, 403)
+        self.assertEqual(self.review().status_code, 200)
+        self.driver.refresh_from_db()
+        self.client.force_authenticate(self.driver)
+        response = self.client.get("/api/auth/me/")
+        self.assertTrue(response.data["driver_market_enabled"])
+        self.assertTrue(Notification.objects.filter(user=self.driver, kind="document").exists())
+        response = self.client.put("/api/vehicle/", {"available": False}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["plate"], "12ب34567")
 
     def test_credential_download_private(self):
         self.prepare()

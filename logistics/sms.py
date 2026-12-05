@@ -1,9 +1,6 @@
-"""Pattern SMS through the same Melipayamak template metaTest already uses.
+"""Send one-time login codes through the configured template SMS provider."""
 
-bodyId 577506 is the metaTest pattern. Alamut's own pattern is ordered and
-not active yet, so login codes are delivered inside that existing template.
-"""
-
+import json
 import logging
 import re
 import urllib.error
@@ -14,12 +11,68 @@ from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
-PANEL_URL = "http://api.payamak-panel.com/post/Send.asmx/SendByBaseNumber2"
+MELIPAYAMAK_URL = "https://api.payamak-panel.com/post/Send.asmx/SendByBaseNumber2"
+SMS_IR_URL = "https://api.sms.ir/v1/send/verify"
 # Shared with metaTest until the Alamut-specific pattern is approved.
 DEFAULT_BODY_ID = "577506"
 
 
 def send_pattern_sms(phone, code):
+    provider = settings.SMS_PROVIDER
+    if provider == "smsir":
+        return _send_sms_ir(phone, code)
+    if provider == "melipayamak":
+        return _send_melipayamak(phone, code)
+    logger.warning("Unsupported login SMS provider")
+    return {"sent": False, "error": "not_configured"}
+
+
+def _send_sms_ir(phone, code):
+    api_key = settings.SMS_IR_API_KEY
+    parameter = settings.SMS_IR_CODE_PARAMETER
+    try:
+        template_id = int(settings.SMS_IR_TEMPLATE_ID)
+    except ValueError:
+        template_id = 0
+    if not api_key or not parameter or template_id <= 0:
+        logger.warning("SMS.ir login template is not configured")
+        return {"sent": False, "error": "not_configured"}
+
+    payload = {
+        "mobile": phone,
+        "templateId": template_id,
+        "parameters": [{"name": parameter, "value": str(code)}],
+    }
+    request = urllib.request.Request(
+        SMS_IR_URL,
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+    )
+    request.add_unredirected_header("X-API-KEY", api_key)
+    try:
+        with urllib.request.urlopen(request, timeout=12) as response:
+            result = json.loads(response.read())
+    except (urllib.error.URLError, OSError):
+        logger.warning("SMS.ir verification request failed")
+        return {"sent": False, "error": "unreachable"}
+    except ValueError:
+        logger.warning("SMS.ir returned invalid JSON")
+        return {"sent": False, "error": "invalid_response"}
+
+    if not isinstance(result, dict):
+        return {"sent": False, "error": "invalid_response"}
+    if result.get("status") != 1:
+        logger.warning("SMS.ir rejected the verification request")
+        return {"sent": False, "error": "rejected"}
+    data = result.get("data")
+    message_id = data.get("messageId") if isinstance(data, dict) else None
+    if type(message_id) is not int or message_id <= 0:
+        logger.warning("SMS.ir returned no valid message ID")
+        return {"sent": False, "error": "invalid_response"}
+    return {"sent": True, "provider_id": str(message_id)}
+
+
+def _send_melipayamak(phone, code):
     username = getattr(settings, "SMS_USERNAME", "") or ""
     password = getattr(settings, "SMS_PASSWORD", "") or ""
     if not username or not password:
@@ -35,7 +88,7 @@ def send_pattern_sms(phone, code):
         }
     ).encode()
     request = urllib.request.Request(
-        PANEL_URL,
+        MELIPAYAMAK_URL,
         data=payload,
         headers={"Content-Type": "application/x-www-form-urlencoded"},
     )

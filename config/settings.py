@@ -187,6 +187,10 @@ EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "1") == "1"
 EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "0") == "1"
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "no-reply@localhost")
 EMAIL_TIMEOUT = 10
+SMS_PROVIDER = os.getenv("SMS_PROVIDER", "melipayamak").strip().lower()
+SMS_IR_API_KEY = os.getenv("SMS_IR_API_KEY", "").strip()
+SMS_IR_TEMPLATE_ID = os.getenv("SMS_IR_TEMPLATE_ID", "").strip()
+SMS_IR_CODE_PARAMETER = os.getenv("SMS_IR_CODE_PARAMETER", "Code").strip()
 SMS_USERNAME = os.getenv("SMS_USERNAME", "")
 SMS_PASSWORD = os.getenv("SMS_PASSWORD", "")
 # 577506 is the live metaTest pattern. Replace when Alamut's pattern is active.

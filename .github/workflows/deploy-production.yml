@@ -1,0 +1,145 @@
+name: Deploy production
+
+on:
+  workflow_run:
+    workflows: [Backend CI]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '11,26,41,56 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: noghtebar-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  FRONTEND_REPOSITORY: noghtebar/noghtebar-frontend
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main' && vars.PRODUCTION_DEPLOY_ENABLED == 'true' && (github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+    outputs:
+      frontend: ${{ steps.release.outputs.frontend }}
+      needed: ${{ steps.release.outputs.needed }}
+    steps:
+      - name: Check approved revisions and last deployment
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ $(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha) != "$GITHUB_SHA" ]]; then
+            exit 0
+          fi
+          frontend=$(curl --fail --silent --show-error --max-time 20 \
+            "https://api.github.com/repos/$FRONTEND_REPOSITORY/git/ref/heads/main" | jq -er .object.sha)
+          [[ $frontend =~ ^[0-9a-f]{40}$ ]]
+
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=production&task=noghtebar-release&per_page=1")
+          previous_id=$(jq -r --arg sha "$GITHUB_SHA" --arg front "frontend=$frontend" \
+            '.[0] | select(.sha == $sha and .description == $front) | .id' <<< "$previous")
+          if [[ -n $previous_id ]] && [[ $(gh api "repos/$GITHUB_REPOSITORY/deployments/$previous_id/statuses?per_page=1" --jq '.[0].state') == success ]]; then
+            echo 'Production already has these revisions.'
+            exit 0
+          fi
+
+          backend_ci=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success&per_page=1" --jq .total_count)
+          frontend_ci=$(curl --fail --silent --show-error --max-time 20 \
+            "https://api.github.com/repos/$FRONTEND_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$frontend&event=push&status=success&per_page=1" | jq -er .total_count)
+          if [[ $backend_ci == 0 || $frontend_ci == 0 ]]; then
+            echo 'Waiting for both main revisions to pass CI.'
+            exit 0
+          fi
+          printf 'frontend=%s\nneeded=true\n' "$frontend" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      manifest: ${{ steps.images.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          path: backend
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: ${{ env.FRONTEND_REPOSITORY }}
+          ref: ${{ needs.plan.outputs.frontend }}
+          persist-credentials: false
+          path: frontend
+      - name: Publish release images
+        id: images
+        env:
+          FRONTEND_SHA: ${{ needs.plan.outputs.frontend }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          GOOGLE_SITE_VERIFICATION: ${{ vars.GOOGLE_SITE_VERIFICATION }}
+          BUSINESS_OPERATOR_NAME: ${{ vars.BUSINESS_OPERATOR_NAME }}
+          BUSINESS_CONTACT_EMAIL: ${{ vars.BUSINESS_CONTACT_EMAIL }}
+          BUSINESS_RETENTION_NOTICE: ${{ vars.BUSINESS_RETENTION_NOTICE }}
+          BUSINESS_TERMS_NOTICE: ${{ vars.BUSINESS_TERMS_NOTICE }}
+        run: bash backend/deploy/build-release.sh
+
+  deploy:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    permissions:
+      contents: read
+      packages: read
+      deployments: write
+    steps:
+      - name: Activate verified images and record the deployment
+        env:
+          FRONTEND_SHA: ${{ needs.plan.outputs.frontend }}
+          MANIFEST: ${{ needs.build.outputs.manifest }}
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_KEY: ${{ secrets.PRODUCTION_DEPLOY_KEY }}
+          KNOWN_HOSTS: ${{ vars.PRODUCTION_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          frontend_head=$(curl --fail --silent --show-error --max-time 20 \
+            "https://api.github.com/repos/$FRONTEND_REPOSITORY/git/ref/heads/main" | jq -er .object.sha)
+          if [[ $(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha) != "$GITHUB_SHA" ||
+                $frontend_head != "$FRONTEND_SHA" ]]; then
+            echo 'A newer revision is available for the next deployment.'
+            exit 0
+          fi
+          : "${DEPLOY_KEY:?Configure the restricted production deployment key}"
+          : "${KNOWN_HOSTS:?Configure the verified production SSH host key}"
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$credentials/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$credentials/known_hosts"
+          chmod 600 "$credentials/key"
+          unset DEPLOY_KEY
+
+          printf '%s %s\n%s\n' "$MANIFEST" "$GITHUB_ACTOR" "$GH_TOKEN" |
+            ssh -T -i "$credentials/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+              -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$credentials/known_hosts" \
+              -o HostKeyAlias=noghtebar-production -o ConnectTimeout=15 \
+              -o ServerAliveInterval=20 -o ServerAliveCountMax=3 deploy-noghtebar@noghtebar.ir release
+
+          deployment_id=$(jq -n --arg sha "$GITHUB_SHA" --arg description "frontend=$FRONTEND_SHA" \
+            '{ref:$sha, task:"noghtebar-release", environment:"production", description:$description, auto_merge:false, required_contexts:[]}' |
+            gh api "repos/$GITHUB_REPOSITORY/deployments" --input - --jq .id)
+          gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment_id/statuses" \
+            -f state=success -f environment_url=https://noghtebar.ir/ --silent

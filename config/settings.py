@@ -3,6 +3,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
 load_dotenv(BASE_DIR.parent / ".env")
 DEBUG = os.getenv("DJANGO_DEBUG", "0") == "1"
 SITE_PUBLIC_URL = os.getenv("SITE_URL", "http://127.0.0.1:3001").rstrip("/")

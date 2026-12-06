@@ -161,6 +161,7 @@ class Shipment(models.Model):
         verbose_name="راننده",
     )
     driver_chat_started_at = models.DateTimeField(null=True, blank=True)
+    driver_chat_started_after_id = models.PositiveBigIntegerField(null=True, blank=True)
     inspector = models.ForeignKey(
         User,
         on_delete=models.PROTECT,

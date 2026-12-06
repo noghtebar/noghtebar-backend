@@ -398,6 +398,13 @@ def replace_driver(shipment_id, user, reason):
     enqueue("shipment.access.changed", user_id=former_driver_id, resource_id=shipment.pk)
     shipment.driver = None
     shipment.driver_chat_started_at = timezone.now()
+    shipment.driver_chat_started_after_id = (
+        shipment.messages.filter(channel="driver_operator")
+        .order_by("-pk")
+        .values_list("pk", flat=True)
+        .first()
+        or 0
+    )
     shipment.status = "approved"
     shipment.waybill_code = ""
     shipment.waybill_sent_at = None
@@ -409,6 +416,7 @@ def replace_driver(shipment_id, user, reason):
         update_fields=[
             "driver",
             "driver_chat_started_at",
+            "driver_chat_started_after_id",
             "status",
             "waybill_code",
             "waybill_sent_at",

@@ -193,16 +193,18 @@ class RealtimeTests(TransactionTestCase):
             owner=self.operator, driver=self.driver, weight=1, price=1000,
             pickup_date=timezone.localdate(), status="assigned",
         )
-        ShipmentMessage.objects.create(
+        old_message = ShipmentMessage.objects.create(
             shipment=shipment, author=self.driver, body="old private message",
             channel="driver_operator",
         )
-        replace_driver(shipment.pk, self.operator, "Fixture reason")
+        with patch("logistics.services.timezone.now", return_value=old_message.created_at):
+            replace_driver(shipment.pk, self.operator, "Fixture reason")
         Shipment.objects.filter(pk=shipment.pk).update(driver=self.other, status="assigned")
-        ShipmentMessage.objects.create(
+        new_message = ShipmentMessage.objects.create(
             shipment=shipment, author=self.operator, body="new message",
             channel="driver_operator",
         )
+        ShipmentMessage.objects.filter(pk=new_message.pk).update(created_at=old_message.created_at)
         client = Client()
         client.force_login(self.other)
         response = client.get(f"/api/shipments/{shipment.pk}/messages/", HTTP_HOST="driver.test")

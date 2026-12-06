@@ -348,8 +348,11 @@ def list_messages(user, shipment):
 
 def conversation_messages(shipment, channel):
     messages = shipment.messages.filter(channel=channel).select_related("author")
-    if channel == "driver_operator" and shipment.driver_chat_started_at:
-        messages = messages.filter(created_at__gte=shipment.driver_chat_started_at)
+    if channel == "driver_operator":
+        if shipment.driver_chat_started_after_id is not None:
+            return messages.filter(pk__gt=shipment.driver_chat_started_after_id)
+        if shipment.driver_chat_started_at:
+            return messages.filter(created_at__gt=shipment.driver_chat_started_at)
     return messages
 
 

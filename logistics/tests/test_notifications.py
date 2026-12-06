@@ -14,6 +14,7 @@ class NotificationTests(TestCase):
             user=cls.owner, title="وضعیت بار به‌روزرسانی شد", body="بارگیری تأیید شد."
         )
         cls.latest = Notification.objects.create(user=cls.owner, title="صورتحساب جدید")
+        Notification.objects.filter(pk=cls.latest.pk).update(created_at=cls.earlier.created_at)
         cls.private = Notification.objects.create(user=cls.other, title="اعلان حساب دیگر")
 
     def setUp(self):

@@ -642,6 +642,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
             return Response(ShipmentMessageSerializer(message).data, status=201)
         if user.role == "driver":
             post_message(user, shipment.pk, body)
+            shipment.refresh_from_db(fields=["driver_chat_started_at", "driver_chat_started_after_id"])
             return Response(self._message_rows(shipment, user, "driver_operator"))
         if user.role != "operator":
             raise PermissionDenied()
@@ -1336,7 +1337,7 @@ class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return Notification.objects.none()
-        return Notification.objects.filter(user=self.request.user)
+        return Notification.objects.filter(user=self.request.user).order_by("-created_at", "-pk")
 
     @extend_schema(responses=inline_serializer("NotificationSummary", fields={"unread": serializers.IntegerField(), "latest_unread_id": serializers.IntegerField(allow_null=True)}))
     @action(detail=False, methods=["get"])

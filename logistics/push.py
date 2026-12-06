@@ -102,7 +102,9 @@ def deliver_push(event):
     subscription = PortalPushSubscription.objects.filter(pk=event.subscription_id, user_id=event.user_id, user__is_active=True).first()
     if not enabled() or not subscription or not valid_endpoint(subscription.endpoint):
         return
-    if not Notification.objects.filter(pk=event.resource_id, user_id=subscription.user_id, read=False).exists():
+    if not Notification.objects.filter(pk=event.resource_id, user_id=subscription.user_id, acknowledged_at__isnull=True).exclude(
+        read=True, acknowledge_by__isnull=True
+    ).exists():
         return
     try:
         with NoRedirectSession() as session:

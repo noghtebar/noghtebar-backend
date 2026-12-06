@@ -34,7 +34,10 @@ def drain(push=False):
                 available_at=timezone.now() + timedelta(seconds=2 ** min(event.attempts + 1, 8)),
             )
         else:
-            claimed.delete()
+            if claimed.delete()[0]:
+                age = (timezone.now() - event.created_at).total_seconds()
+                if age >= 5:
+                    logger.warning("Delayed %s event %s processed after %.1fs", event.kind, event.pk, age)
 
 
 class Command(BaseCommand):

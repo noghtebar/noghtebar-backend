@@ -11,8 +11,9 @@ from django.utils import timezone
 
 from config.asgi import application
 from logistics.management.commands.deliver_realtime import drain
-from logistics.models import Notification, PortalPushSubscription, RealtimeEvent, Shipment, User
+from logistics.models import Notification, PortalPushSubscription, RealtimeEvent, Shipment, ShipmentMessage, User
 from logistics.realtime import enqueue, notify_one
+from logistics.services import replace_driver
 
 
 @override_settings(
@@ -156,7 +157,8 @@ class RealtimeTests(TransactionTestCase):
                 user=user, endpoint_hash=str(user.pk), session_hash="test",
                 endpoint=f"https://fcm.googleapis.com/fcm/send/{user.pk}",
             )
-        notify_one(user=self.driver, title="Push")
+        notify_one(user=self.driver, title="Routine")
+        notify_one(user=self.driver, title="Push", priority=Notification.Priority.OPERATIONAL)
         with patch("logistics.management.commands.deliver_realtime.deliver_push") as push:
             drain()
             self.assertFalse(push.called)
@@ -165,3 +167,45 @@ class RealtimeTests(TransactionTestCase):
             event = push.call_args.args[0]
             self.assertEqual(event.user_id, self.driver.pk)
             self.assertEqual(event.subscription_id, self.driver.portalpushsubscription_set.get().pk)
+
+
+    def test_urgent_acknowledgement_requires_recipient_and_is_idempotent(self):
+        notice = notify_one(user=self.driver, title="Urgent", priority=Notification.Priority.URGENT)
+        self.assertIsNotNone(notice.acknowledge_by)
+        path = f"/api/notifications/{notice.pk}/acknowledge/"
+        client = Client()
+        client.force_login(self.other)
+        self.assertEqual(client.post(path, HTTP_HOST="driver.test").status_code, 404)
+        client.force_login(self.driver)
+        client.post("/api/notifications/read_all/", HTTP_HOST="driver.test")
+        notice.refresh_from_db()
+        self.assertTrue(notice.read)
+        self.assertIsNone(notice.acknowledged_at)
+        first = client.post(path, HTTP_HOST="driver.test")
+        second = client.post(path, HTTP_HOST="driver.test")
+        self.assertEqual(first.status_code, 200)
+        self.assertIsNotNone(first.json()["acknowledged_at"])
+        self.assertEqual(first.json()["acknowledged_at"], second.json()["acknowledged_at"])
+
+
+    def test_replacement_separates_previous_driver_history(self):
+        shipment = Shipment.objects.create(
+            owner=self.operator, driver=self.driver, weight=1, price=1000,
+            pickup_date=timezone.localdate(), status="assigned",
+        )
+        ShipmentMessage.objects.create(
+            shipment=shipment, author=self.driver, body="old private message",
+            channel="driver_operator",
+        )
+        replace_driver(shipment.pk, self.operator, "Fixture reason")
+        Shipment.objects.filter(pk=shipment.pk).update(driver=self.other, status="assigned")
+        ShipmentMessage.objects.create(
+            shipment=shipment, author=self.operator, body="new message",
+            channel="driver_operator",
+        )
+        client = Client()
+        client.force_login(self.other)
+        response = client.get(f"/api/shipments/{shipment.pk}/messages/", HTTP_HOST="driver.test")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([row["body"] for row in response.json()], ["new message"])
+        self.assertTrue(shipment.messages.filter(body="old private message").exists())

@@ -43,7 +43,7 @@ def current_user(session_key):
 @database_sync_to_async
 def can_receive(user, payload):
     kind = payload["type"]
-    if kind == "notifications.changed":
+    if kind in {"notifications.changed", "shipment.access.changed"}:
         return True
     if kind in {"ticket.changed", "complaint.changed"}:
         model = Ticket if kind == "ticket.changed" else Complaint

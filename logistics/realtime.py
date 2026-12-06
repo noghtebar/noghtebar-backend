@@ -1,6 +1,9 @@
+from datetime import timedelta
+
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from django.db import transaction
+from django.utils import timezone
 
 from .models import Complaint, Notification, PortalPushSubscription, RealtimeEvent, Ticket, User
 from .push import enabled as push_enabled
@@ -14,6 +17,8 @@ def enqueue(kind, *, user_id=None, resource_id=None, channel=""):
 
 @transaction.atomic
 def notify_one(**fields):
+    if fields.get("priority") == Notification.Priority.URGENT:
+        fields.setdefault("acknowledge_by", timezone.now() + timedelta(minutes=30))
     notice = Notification.objects.create(**fields)
     enqueue("notifications.changed", user_id=notice.user_id)
     enqueue_push([notice])
@@ -23,22 +28,30 @@ def notify_one(**fields):
 @transaction.atomic
 def notify_many(notices):
     notices = list(notices)
-    if push_enabled():
-        # MySQL does not populate primary keys on bulk_create.
-        for notice in notices:
+    pushed = []
+    routine = []
+    with_push = push_enabled()
+    for notice in notices:
+        if with_push and notice.priority != Notification.Priority.ROUTINE:
+            # MySQL does not populate primary keys on bulk_create.
             notice.save(force_insert=True)
-    else:
-        Notification.objects.bulk_create(notices)
+            pushed.append(notice)
+        else:
+            routine.append(notice)
+    Notification.objects.bulk_create(routine)
     RealtimeEvent.objects.bulk_create([
         RealtimeEvent(kind="notifications.changed", user_id=user_id)
         for user_id in {notice.user_id for notice in notices}
     ])
 
-    enqueue_push(notices)
+    enqueue_push(pushed)
 
 
 def enqueue_push(notices):
-    if not push_enabled() or not notices:
+    if not push_enabled():
+        return
+    notices = [notice for notice in notices if notice.priority != Notification.Priority.ROUTINE]
+    if not notices:
         return
     by_user = {}
     for user_id, key in PortalPushSubscription.objects.filter(

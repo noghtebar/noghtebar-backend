@@ -339,7 +339,15 @@ def _chat_allowed(user, shipment):
 def list_messages(user, shipment):
     if not _chat_allowed(user, shipment):
         raise PermissionDenied()
-    return shipment.messages.filter(channel="driver_operator").select_related("author")
+    return conversation_messages(shipment, "driver_operator")
+
+
+
+def conversation_messages(shipment, channel):
+    messages = shipment.messages.filter(channel=channel).select_related("author")
+    if channel == "driver_operator" and shipment.driver_chat_started_at:
+        messages = messages.filter(created_at__gte=shipment.driver_chat_started_at)
+    return messages
 
 
 @transaction.atomic

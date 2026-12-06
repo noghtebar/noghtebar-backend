@@ -4,7 +4,7 @@ from math import asin, cos, radians, sin, sqrt
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError, PermissionDenied
-from .realtime import notify_many
+from .realtime import enqueue, notify_many, notify_one
 from .models import *
 
 ACTIVE_TRIP = [
@@ -27,7 +27,7 @@ def audit(user, action, obj, detail=None):
     )
 
 
-def notify(shipment, title, body=""):
+def notify(shipment, title, body="", *, priority=Notification.Priority.ROUTINE):
     ids = {shipment.owner_id, shipment.driver_id, shipment.inspector_id} - {None}
     notify_many(
         [
@@ -36,6 +36,7 @@ def notify(shipment, title, body=""):
                 shipment=shipment,
                 title=f"{shipment.code} · {title}",
                 body=body[:500],
+                priority=priority,
             )
             for i in ids
         ]
@@ -47,7 +48,8 @@ def event(shipment, user, note):
         shipment=shipment, actor=user, status=shipment.status, note=note
     )
     audit(user, "shipment." + shipment.status, shipment, {"note": note})
-    notify(shipment, shipment.get_status_display())
+    priority = Notification.Priority.OPERATIONAL if shipment.status == "assigned" else Notification.Priority.ROUTINE
+    notify(shipment, shipment.get_status_display(), priority=priority)
 
 
 def driver_documents_valid(user):
@@ -385,15 +387,21 @@ def replace_driver(shipment_id, user, reason):
     note = str(reason or "").strip()
     if len(note) < 3:
         raise ValidationError("دلیل جایگزینی راننده را بنویسید.")
+    former_driver_id = shipment.driver_id
+    enqueue("shipment.access.changed", user_id=former_driver_id, resource_id=shipment.pk)
     shipment.driver = None
+    shipment.driver_chat_started_at = timezone.now()
     shipment.status = "approved"
     shipment.waybill_code = ""
     shipment.waybill_sent_at = None
     shipment.waybill_verified_at = None
     shipment.waybill_photo = None
+    notify_one(user_id=former_driver_id, title=f"{shipment.code} · تخصیص لغو شد",
+               priority=Notification.Priority.OPERATIONAL)
     shipment.save(
         update_fields=[
             "driver",
+            "driver_chat_started_at",
             "status",
             "waybill_code",
             "waybill_sent_at",

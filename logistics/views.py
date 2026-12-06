@@ -37,6 +37,7 @@ from .inspector_flow import (
     update_inspector,
 )
 from .driver_flow import (
+    conversation_messages,
     accept_shipment,
     add_delivery_photo,
     complete_delivery,
@@ -447,6 +448,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
                         user=person,
                         shipment=shipment,
                         title="مأموریت موقتاً متوقف شد",
+                        priority=Notification.Priority.URGENT,
                         body="بازرسی مغایرت دارد و بار تا تصمیم مرکز عملیات متوقف است.",
                     )
         event(
@@ -552,7 +554,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
                 "role": item.author.role,
                 "mine": item.author_id == user.pk,
             }
-            for item in shipment.messages.filter(channel=channel).select_related("author")
+            for item in conversation_messages(shipment, channel)
         ]
 
     @extend_schema(responses=ShipmentMessageSerializer(many=True))
@@ -568,6 +570,8 @@ class ShipmentViewSet(viewsets.ModelViewSet):
                     raise PermissionDenied()
                 return Response(self._message_rows(shipment, user, "owner_operator"))
             if user.role == "driver":
+                # Keep the assignment stable while reading its conversation.
+                shipment = Shipment.objects.select_for_update().get(pk=shipment.pk)
                 if shipment.driver_id != user.id:
                     raise PermissionDenied()
                 return Response(self._message_rows(shipment, user, "driver_operator"))
@@ -609,6 +613,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
             return Response(self._message_rows(shipment, user, "driver_operator"))
         if user.role != "operator":
             raise PermissionDenied()
+        shipment = Shipment.objects.select_for_update().get(pk=shipment.pk)
         channel = request.data.get("channel") or (
             "driver_operator" if shipment.driver_id else "owner_operator"
         )
@@ -1297,6 +1302,22 @@ class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
     @action(detail=False, methods=["get"])
     def summary(self, request):
         return Response(self.get_queryset().filter(read=False).aggregate(unread=Count("pk"), latest_unread_id=Max("pk")))
+
+    @extend_schema(request=None, responses=NotificationSerializer)
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def acknowledge(self, request, pk=None):
+        notice = self.get_object()
+        if not notice.acknowledge_by:
+            raise ValidationError("این اعلان به تأیید دریافت نیاز ندارد.")
+        updated = self.get_queryset().filter(pk=notice.pk, acknowledged_at__isnull=True).update(
+            acknowledged_at=timezone.now(), read=True
+        )
+        if updated:
+            audit(request.user, "notification.acknowledge", notice)
+            enqueue("notifications.changed", user_id=request.user.pk)
+        notice.refresh_from_db()
+        return Response(NotificationSerializer(notice).data)
 
     @extend_schema(request=None, responses=DetailResponse)
     @action(detail=False, methods=["post"])

@@ -160,6 +160,7 @@ class Shipment(models.Model):
         related_name="driven_shipments",
         verbose_name="راننده",
     )
+    driver_chat_started_at = models.DateTimeField(null=True, blank=True)
     inspector = models.ForeignKey(
         User,
         on_delete=models.PROTECT,
@@ -810,6 +811,15 @@ class OwnerKycFile(models.Model):
 
 
 class Notification(models.Model):
+    class Priority(models.TextChoices):
+        ROUTINE = "routine", "عادی"
+        OPERATIONAL = "operational", "عملیاتی"
+        URGENT = "urgent", "فوری و نیازمند تأیید"
+
+    priority = models.CharField(max_length=12, choices=Priority.choices, default=Priority.ROUTINE)
+    acknowledge_by = models.DateTimeField(null=True, blank=True, db_index=True)
+    acknowledged_at = models.DateTimeField(null=True, blank=True)
+
     user = models.ForeignKey(User, on_delete=models.CASCADE, verbose_name="کاربر")
     title = models.CharField(max_length=180, verbose_name="عنوان")
     shipment = models.ForeignKey(
@@ -1569,6 +1579,7 @@ class SmsOutbox(models.Model):
 
 
 class RealtimeEvent(models.Model):
+    created_at = models.DateTimeField(default=timezone.now)
     kind = models.CharField(max_length=40)
     subscription_id = models.PositiveBigIntegerField(null=True)
     user_id = models.PositiveBigIntegerField(null=True)

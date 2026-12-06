@@ -579,7 +579,10 @@ class TicketSerializer(serializers.ModelSerializer):
 class NotificationSerializer(serializers.ModelSerializer):
     class Meta:
         model = Notification
-        fields = ["id", "title", "body", "kind", "shipment", "read", "created_at"]
+        fields = [
+            "id", "title", "body", "kind", "shipment", "read", "created_at",
+            "priority", "acknowledge_by", "acknowledged_at",
+        ]
 
 
 class ContactSerializer(serializers.ModelSerializer):

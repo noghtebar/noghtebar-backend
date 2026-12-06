@@ -23,5 +23,9 @@ jobs:
       - name: Run Django tests
         run: |
           docker run --rm --env DB_ENGINE=sqlite --env DJANGO_DEBUG=1 \
-            --volume "$GITHUB_WORKSPACE:/src:ro" --workdir /src noghtebar-backend-ci \
-            python manage.py test
+            --volume "$GITHUB_WORKSPACE:/src:ro" noghtebar-backend-ci sh -ec '
+              test_dir=$(mktemp -d)
+              mkdir "$test_dir/backend"
+              cp -R /src/config /src/logistics /src/manage.py "$test_dir/backend/"
+              cd "$test_dir/backend"
+              exec python manage.py test'

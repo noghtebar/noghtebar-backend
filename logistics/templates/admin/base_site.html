@@ -1,7 +1,10 @@
 {% extends "admin/base.html" %}
 {% load static %}
 {% block title %}{% if subtitle %}{{ subtitle }} | {% endif %}{{ title }} | مدیریت نقطه بار{% endblock %}
-{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'alamut/admin/admin.css' %}?v=2">{% endblock %}
+{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'alamut/admin/admin.css' %}?v=4">{% endblock %}
+{% block extrahead %}{{ block.super }}<script src="{% static 'alamut/admin/localized-digits.js' %}" defer></script>
+{% if support_phone %}<script src="{% static 'alamut/admin/support-contact.js' %}" defer></script>{% endif %}
+{% if has_permission %}<script src="{% static 'alamut/admin/confirm-logout.js' %}" defer></script>{% endif %}{% endblock %}
 {% block branding %}
 <div id="site-name">
     <a class="alamut-brand" href="{% url 'admin:index' %}">
@@ -10,4 +13,20 @@
     </a>
 </div>
 {% if user.is_anonymous %}{% include "admin/color_theme_toggle.html" %}{% endif %}
+{% endblock %}
+
+{% block footer %}
+{{ block.super }}
+{% if support_phone %}
+<button type="button" id="support-contact-trigger" aria-label="نمایش شماره تماس" aria-haspopup="dialog">
+    <span aria-hidden="true">☎</span>
+</button>
+<dialog id="support-contact-dialog" aria-labelledby="support-contact-title">
+    <header>
+        <h2 id="support-contact-title">تماس با نقطه بار</h2>
+        <form method="dialog"><button type="submit" aria-label="بستن">×</button></form>
+    </header>
+    <div><a href="tel:{{ support_phone }}" dir="ltr">{{ support_phone_display }}</a></div>
+</dialog>
+{% endif %}
 {% endblock %}

@@ -22,6 +22,7 @@ class SecurityTests(TestCase):
         cache.clear()
         self.user = User.objects.create_user(
             username="security-user",
+            role="operator",
             phone="09120000000",
             password="CurrentSecurity!2026",
             email="fictional@example.invalid",

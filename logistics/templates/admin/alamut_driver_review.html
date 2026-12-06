@@ -32,6 +32,9 @@
             <h2>خودرو و اعتبار مدارک</h2>
             <dl class="alamut-details">
                 <dt>نوع خودرو</dt><dd>{{ vehicle.get_kind_display|default:"—" }}</dd>
+                <dt>نوع کشنده</dt><dd>{{ vehicle.tractor_type|default:"—" }}</dd>
+                <dt>نوع گاری</dt><dd>{{ vehicle.trailer_type|default:"—" }}</dd>
+                <dt>شمارهٔ هوشمند</dt><dd><bdi>{{ vehicle.smart_card_number|default:"—" }}</bdi></dd>
                 <dt>پلاک</dt><dd><bdi>{{ vehicle.plate|default:"—" }}</bdi></dd>
                 <dt>ظرفیت (تن)</dt><dd>{{ vehicle.capacity|default_if_none:"—"|default:"—" }}</dd>
                 <dt>شمارهٔ گواهینامه</dt><dd><bdi>{{ vehicle.license_number|default:"—" }}</bdi></dd>
@@ -55,6 +58,9 @@
                             <span class="alamut-status" data-status="{{ item.file.status }}">{{ item.file.get_status_display }}</span>
                             <a class="alamut-download" href="{% url 'credential-download' item.file.pk %}">دانلود فایل</a>
                             <a class="alamut-download" href="{% url 'admin:logistics_drivercredential_change' item.file.pk %}">بررسی جداگانه</a>
+                            {% if profile.license_number %}
+                            <a class="alamut-download" href="{% url 'credential-download' item.file.pk %}?preview=1" target="_blank" rel="noopener">پیش‌نمایش تصویر</a>
+                            {% endif %}
                             <div class="alamut-filename"><bdi>{{ item.file.original_name }}</bdi></div>
                             {% if item.file.note %}<p class="alamut-help">{{ item.file.note }}</p>{% endif %}
                         {% else %}

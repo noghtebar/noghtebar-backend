@@ -2,6 +2,7 @@ from rest_framework import serializers
 
 
 class LoginRequest(serializers.Serializer):
+    remember = serializers.BooleanField(required=False)
     code = serializers.CharField(required=False, allow_blank=True, max_length=6)
     username = serializers.CharField()
     password = serializers.CharField(write_only=True)

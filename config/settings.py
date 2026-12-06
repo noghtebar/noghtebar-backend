@@ -114,6 +114,7 @@ SESSION_COOKIE_NAME = COOKIE_PREFIX + "alamut_session"
 CSRF_COOKIE_NAME = COOKIE_PREFIX + "alamut_csrf"
 SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_AGE = 60 * 60 * 12
+REMEMBER_SESSION_AGE = 60 * 60 * 24 * 30
 SESSION_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SECURE = not DEBUG
 SECURE_CONTENT_TYPE_NOSNIFF = True
@@ -187,6 +188,10 @@ EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "1") == "1"
 EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "0") == "1"
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "no-reply@localhost")
 EMAIL_TIMEOUT = 10
+SMS_PROVIDER = os.getenv("SMS_PROVIDER", "melipayamak").strip().lower()
+SMS_IR_API_KEY = os.getenv("SMS_IR_API_KEY", "").strip()
+SMS_IR_TEMPLATE_ID = os.getenv("SMS_IR_TEMPLATE_ID", "").strip()
+SMS_IR_CODE_PARAMETER = os.getenv("SMS_IR_CODE_PARAMETER", "Code").strip()
 SMS_USERNAME = os.getenv("SMS_USERNAME", "")
 SMS_PASSWORD = os.getenv("SMS_PASSWORD", "")
 # 577506 is the live metaTest pattern. Replace when Alamut's pattern is active.
@@ -197,3 +202,17 @@ PASSWORD_RESET_TIMEOUT = 1800
 
 SECURITY_ENCRYPTION_KEY = os.getenv("SECURITY_ENCRYPTION_KEY", SECRET_KEY)
 CSRF_FAILURE_VIEW = "logistics.errors.csrf_failure"
+
+ASGI_APPLICATION = "config.asgi.application"
+CHANNEL_LAYERS = {
+    "default": {
+        "BACKEND": "channels_redis.core.RedisChannelLayer",
+        "CONFIG": {"hosts": [os.environ["REALTIME_REDIS_URL"]], "prefix": "alamut-realtime"},
+    } if os.getenv("REALTIME_REDIS_URL") else {
+        "BACKEND": "channels.layers.InMemoryChannelLayer",
+    }
+}
+
+PUSH_PUBLIC_KEY = os.getenv("PUSH_PUBLIC_KEY", "")
+PUSH_PRIVATE_KEY = os.getenv("PUSH_PRIVATE_KEY", "")
+PUSH_SUBJECT = os.getenv("PUSH_SUBJECT", "")

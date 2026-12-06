@@ -4,6 +4,7 @@ from math import asin, cos, radians, sin, sqrt
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError, PermissionDenied
+from .realtime import enqueue, notify_many, notify_one
 from .models import *
 
 ACTIVE_TRIP = [
@@ -26,15 +27,16 @@ def audit(user, action, obj, detail=None):
     )
 
 
-def notify(shipment, title, body=""):
+def notify(shipment, title, body="", *, priority=Notification.Priority.ROUTINE):
     ids = {shipment.owner_id, shipment.driver_id, shipment.inspector_id} - {None}
-    Notification.objects.bulk_create(
+    notify_many(
         [
             Notification(
                 user_id=i,
                 shipment=shipment,
                 title=f"{shipment.code} · {title}",
                 body=body[:500],
+                priority=priority,
             )
             for i in ids
         ]
@@ -46,7 +48,8 @@ def event(shipment, user, note):
         shipment=shipment, actor=user, status=shipment.status, note=note
     )
     audit(user, "shipment." + shipment.status, shipment, {"note": note})
-    notify(shipment, shipment.get_status_display())
+    priority = Notification.Priority.OPERATIONAL if shipment.status == "assigned" else Notification.Priority.ROUTINE
+    notify(shipment, shipment.get_status_display(), priority=priority)
 
 
 def driver_documents_valid(user):
@@ -55,10 +58,14 @@ def driver_documents_valid(user):
     return bool(
         profile
         and profile.status == "approved"
-        and profile.license_expiry
-        and profile.license_expiry > today
-        and profile.insurance_expiry
-        and profile.insurance_expiry > today
+        and (
+            (profile.license_expiry is None and profile.license_number)
+            or (profile.license_expiry is not None and profile.license_expiry > today)
+        )
+        and (
+            profile.license_number
+            or (profile.insurance_expiry and profile.insurance_expiry > today)
+        )
     )
 
 
@@ -67,6 +74,14 @@ def national_id_ok(value):
         return False
     total = sum(int(value[i]) * (10 - i) for i in range(9)) % 11
     return int(value[9]) == (total if total < 2 else 11 - total)
+
+
+def owner_identity_fields_complete(user):
+    postal = user.postal_code or ""
+    return bool(
+        user.first_name.strip() and user.last_name.strip()
+        and national_id_ok(user.national_id) and len(postal) == 10 and postal.isdigit()
+    )
 
 
 def owner_ready(user):
@@ -91,12 +106,7 @@ def owner_ready(user):
 def owner_block_message(user):
     if owner_ready(user):
         return ""
-    if not national_id_ok(user.national_id):
-        return "برای ثبت بار، کد ملی معتبر لازم است."
-    postal = user.postal_code or ""
-    if not (len(postal) == 10 and postal.isdigit()):
-        return "برای ثبت بار، کد پستی ۱۰ رقمی لازم است."
-    return "تا تأیید احراز هویت، ثبت بار ممکن نیست."
+    return "برای ثبت بار، پروفایل خود را در «پرونده و مدارک من» تکمیل کنید."
 
 
 def driver_market_enabled(user):
@@ -384,15 +394,29 @@ def replace_driver(shipment_id, user, reason):
     note = str(reason or "").strip()
     if len(note) < 3:
         raise ValidationError("دلیل جایگزینی راننده را بنویسید.")
+    former_driver_id = shipment.driver_id
+    enqueue("shipment.access.changed", user_id=former_driver_id, resource_id=shipment.pk)
     shipment.driver = None
+    shipment.driver_chat_started_at = timezone.now()
+    shipment.driver_chat_started_after_id = (
+        shipment.messages.filter(channel="driver_operator")
+        .order_by("-pk")
+        .values_list("pk", flat=True)
+        .first()
+        or 0
+    )
     shipment.status = "approved"
     shipment.waybill_code = ""
     shipment.waybill_sent_at = None
     shipment.waybill_verified_at = None
     shipment.waybill_photo = None
+    notify_one(user_id=former_driver_id, title=f"{shipment.code} · تخصیص لغو شد",
+               priority=Notification.Priority.OPERATIONAL)
     shipment.save(
         update_fields=[
             "driver",
+            "driver_chat_started_at",
+            "driver_chat_started_after_id",
             "status",
             "waybill_code",
             "waybill_sent_at",

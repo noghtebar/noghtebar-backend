@@ -160,6 +160,8 @@ class Shipment(models.Model):
         related_name="driven_shipments",
         verbose_name="راننده",
     )
+    driver_chat_started_at = models.DateTimeField(null=True, blank=True)
+    driver_chat_started_after_id = models.PositiveBigIntegerField(null=True, blank=True)
     inspector = models.ForeignKey(
         User,
         on_delete=models.PROTECT,
@@ -810,6 +812,15 @@ class OwnerKycFile(models.Model):
 
 
 class Notification(models.Model):
+    class Priority(models.TextChoices):
+        ROUTINE = "routine", "عادی"
+        OPERATIONAL = "operational", "عملیاتی"
+        URGENT = "urgent", "فوری و نیازمند تأیید"
+
+    priority = models.CharField(max_length=12, choices=Priority.choices, default=Priority.ROUTINE)
+    acknowledge_by = models.DateTimeField(null=True, blank=True, db_index=True)
+    acknowledged_at = models.DateTimeField(null=True, blank=True)
+
     user = models.ForeignKey(User, on_delete=models.CASCADE, verbose_name="کاربر")
     title = models.CharField(max_length=180, verbose_name="عنوان")
     shipment = models.ForeignKey(
@@ -981,6 +992,7 @@ class DriverProfile(models.Model):
     national_id = models.CharField(
         max_length=10, blank=True, db_index=True, verbose_name="کد ملی"
     )
+    license_number = models.CharField(max_length=10, blank=True, verbose_name="شمارهٔ گواهینامه")
     birth_date = models.DateField(null=True, blank=True, verbose_name="تاریخ تولد")
     license_expiry = models.DateField(
         null=True, blank=True, verbose_name="پایان اعتبار گواهینامه"
@@ -1047,6 +1059,7 @@ class DriverCredential(models.Model):
         ("shenasnameh", "شناسنامه"),
         ("shenasnameh_selfie", "سلفی با شناسنامه"),
         ("license", "گواهینامه"),
+        ("license_selfie", "سلفی با گواهینامه"),
         ("vehicle_card", "کارت خودرو"),
         ("insurance", "بیمه‌نامه خودرو"),
         ("smart_card", "کارت هوشمند"),
@@ -1566,3 +1579,23 @@ class SmsOutbox(models.Model):
         verbose_name = "پیامک خروجی"
         verbose_name_plural = "پیامک‌های خروجی"
         ordering = ["-created_at"]
+
+
+class RealtimeEvent(models.Model):
+    created_at = models.DateTimeField(default=timezone.now)
+    kind = models.CharField(max_length=40)
+    subscription_id = models.PositiveBigIntegerField(null=True)
+    user_id = models.PositiveBigIntegerField(null=True)
+    resource_id = models.PositiveBigIntegerField(null=True)
+    channel = models.CharField(max_length=24, blank=True)
+    attempts = models.PositiveIntegerField(default=0)
+    available_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+
+class PortalPushSubscription(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    endpoint_hash = models.CharField(max_length=64, unique=True)
+    endpoint = models.URLField(max_length=2048)
+    p256dh = models.CharField(max_length=100)
+    auth = models.CharField(max_length=24)
+    session_hash = models.CharField(max_length=64, db_index=True)

@@ -1,4 +1,8 @@
-"""Provincial capitals used for driver search. Coordinates are city centers."""
+"""City names and approximate coordinates for driver search."""
+
+import json
+import re
+from pathlib import Path
 
 CITIES = [
     {"province": "آذربایجان شرقی", "name": "تبریز", "lat": 38.08, "lng": 46.2919},
@@ -38,22 +42,43 @@ CITIES = [
 ]
 
 
-def provinces():
-    seen = []
-    for city in CITIES:
-        if city["province"] not in seen:
-            seen.append(city["province"])
-    return seen
+def city_key(label):
+    label = label.translate(str.maketrans("يك", "یک"))
+    return re.sub(r"[\s\u200c]+", "", label)
+
+
+# The old project combines the Iranian city list with GeoNames county centers.
+# Additional coordinates are approximate. Keep current city-level points first.
+with Path(__file__).with_name("iran_cities.json").open(encoding="utf-8") as file:
+    reference_cities = json.load(file)
+known_cities = {(city["province"], city_key(city["name"])) for city in CITIES}
+CITIES.extend(
+    {"province": province, "name": name, "lat": lat, "lng": lng}
+    for province, rows in reference_cities.items()
+    for name, lat, lng in rows
+    if (province, city_key(name)) not in known_cities
+)
+PROVINCE_CITIES = {}
+CITY_INDEX = {}
+for city in CITIES:
+    PROVINCE_CITIES.setdefault(city["province"], []).append(city)
+    CITY_INDEX.setdefault(city_key(city["name"]), city)
 
 
 def lookup(label):
     text = (label or "").strip()
     if not text:
         return None
-    for city in CITIES:
-        if city["name"] == text or city["name"] in text:
-            return city
-    for city in CITIES:
-        if text in city["province"]:
+    province = PROVINCE_CITIES.get(text.removeprefix("استان "))
+    if province and text.startswith("استان "):
+        return province[0]
+    city = CITY_INDEX.get(city_key(text))
+    if city:
+        return city
+    if province:
+        return province[0]
+    for part in re.split(r"[,،؛/()]", text):
+        city = CITY_INDEX.get(city_key(part))
+        if city:
             return city
     return None

@@ -3,19 +3,23 @@
 import hashlib
 import math
 import secrets
+from uuid import uuid4
 from datetime import timedelta
 
 from django.conf import settings
+from django.contrib.auth.hashers import make_password
 from django.core.signing import Signer, BadSignature
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from .realtime import enqueue, notify_one, notify_many
 from .models import (
     DeliveryPhoto,
     DeliveryProof,
     DriverPass,
+    DriverProfile,
     Notification,
     PhoneLoginCode,
     Shipment,
@@ -25,7 +29,7 @@ from .models import (
     Vehicle,
     Waybill,
 )
-from .places import CITIES, lookup
+from .places import CITIES, PROVINCE_CITIES, city_key, lookup
 from .services import (
     ACTIVE_TRIP,
     GPS_STATUSES,
@@ -35,7 +39,7 @@ from .services import (
 )
 
 ONE_ACTIVE = "شما هم‌اکنون یک بار فعال دارید. تا پایان یا لغو آن مأموریت نمی‌توانید بار دیگری را قبول کنید."
-DOCS_REQUIRED = "تا وقتی مدارک ارسالی از پنل ادمین تأیید نشده، نمی‌توانید باری را قبول کنید."
+DOCS_REQUIRED = "برای قبول بار، ابتدا «پرونده و مدارک من» را تکمیل کنید و منتظر تأیید مدارک بمانید."
 
 
 def _hash(code):
@@ -99,7 +103,7 @@ def notify_matching_drivers(shipment):
             )
         )
     if rows:
-        Notification.objects.bulk_create(rows)
+        notify_many(rows)
 
 
 def _active_exists(driver, except_id=None):
@@ -120,7 +124,7 @@ def accept_shipment(user, shipment_id):
         raise PermissionDenied()
     driver = User.objects.select_for_update().get(pk=user.pk)
     if not driver_market_enabled(driver):
-        raise PermissionDenied(DOCS_REQUIRED)
+        raise PermissionDenied(DOCS_REQUIRED, code="driver_documents_required")
     shipment = _lock_market(shipment_id)
     if shipment.status != "approved":
         raise ValidationError("این بار دیگر قابل قبول نیست.")
@@ -189,7 +193,7 @@ def issue_waybill(user, shipment_id):
     shipment.save(update_fields=update_fields)
     if shipment.driver_id:
         queue_sms(shipment.driver.phone, f"کد بارنامه {shipment.code}: {code}")
-        Notification.objects.create(
+        notify_one(
             user=shipment.driver,
             shipment=shipment,
             kind="info",
@@ -237,7 +241,7 @@ def save_waybill_photo(user, shipment_id, uploaded):
         shipment.save(update_fields=["waybill_photo", "updated_at"])
     event(shipment, user, "عکس بارنامه بارگذاری شد.")
     if shipment.driver_id:
-        Notification.objects.create(
+        notify_one(
             user=shipment.driver,
             shipment=shipment,
             title="عکس بارنامه آماده است",
@@ -261,7 +265,7 @@ def request_delivery_code(user, shipment_id):
     shipment.delivery_otp_verified_at = None
     shipment.save(update_fields=["delivery_otp", "delivery_otp_verified_at", "updated_at"])
     queue_sms(shipment.recipient_phone, f"کد تحویل بار {shipment.code}: {code}")
-    Notification.objects.create(
+    notify_one(
         user=shipment.owner,
         shipment=shipment,
         title="کد تحویل برای گیرنده ارسال شد",
@@ -311,13 +315,13 @@ def complete_delivery(user, shipment_id, code="", reason=""):
         proof.save(update_fields=["exception_reason"])
         note = "تحویل بدون کد، با دلیل: " + reason[:180]
         if shipment.inspector_id:
-            Notification.objects.create(
+            notify_one(
                 user_id=shipment.inspector_id,
                 shipment=shipment,
                 title="تحویل بدون کد ثبت شد",
                 body=reason[:180],
             )
-        Notification.objects.create(
+        notify_one(
             user=shipment.owner,
             shipment=shipment,
             title="تحویل بدون کد ثبت شد",
@@ -338,7 +342,18 @@ def _chat_allowed(user, shipment):
 def list_messages(user, shipment):
     if not _chat_allowed(user, shipment):
         raise PermissionDenied()
-    return shipment.messages.filter(channel="driver_operator").select_related("author")
+    return conversation_messages(shipment, "driver_operator")
+
+
+
+def conversation_messages(shipment, channel):
+    messages = shipment.messages.filter(channel=channel).select_related("author")
+    if channel == "driver_operator":
+        if shipment.driver_chat_started_after_id is not None:
+            return messages.filter(pk__gt=shipment.driver_chat_started_after_id)
+        if shipment.driver_chat_started_at:
+            return messages.filter(created_at__gt=shipment.driver_chat_started_at)
+    return messages
 
 
 @transaction.atomic
@@ -355,7 +370,7 @@ def post_message(user, shipment_id, body):
     target_id = shipment.driver_id if user.role == "operator" else None
     if user.role == "driver":
         operators = User.objects.filter(role="operator", is_active=True)[:5]
-        Notification.objects.bulk_create(
+        notify_many(
             [
                 Notification(
                     user=operator,
@@ -367,12 +382,13 @@ def post_message(user, shipment_id, body):
             ]
         )
     elif target_id:
-        Notification.objects.create(
+        notify_one(
             user_id=target_id,
             shipment=shipment,
             title=f"پیام اپراتور در {shipment.code}",
             body=body[:180],
         )
+    enqueue("shipment.messages.changed", resource_id=shipment.pk, channel="driver_operator")
     return message
 
 
@@ -385,11 +401,11 @@ def haversine(lat1, lng1, lat2, lng2):
     return 2 * radius * math.asin(math.sqrt(a))
 
 
-def shipment_origin(shipment):
-    if shipment.origin_lat is not None and shipment.origin_lng is not None:
+def shipment_origin(shipment, *, city_only=False):
+    if not city_only and shipment.origin_lat is not None and shipment.origin_lng is not None:
         return float(shipment.origin_lat), float(shipment.origin_lng)
     city = lookup(shipment.origin)
-    if not city:
+    if not city or city["lat"] is None or city["lng"] is None:
         return None
     return city["lat"], city["lng"]
 
@@ -400,7 +416,7 @@ def route_estimate(shipment):
         dest = (float(shipment.destination_lat), float(shipment.destination_lng))
     else:
         city = lookup(shipment.destination)
-        dest = (city["lat"], city["lng"]) if city else None
+        dest = (city["lat"], city["lng"]) if city and city["lat"] is not None and city["lng"] is not None else None
     if not origin or not dest:
         return None, None
     km = round(haversine(origin[0], origin[1], dest[0], dest[1]))
@@ -408,28 +424,42 @@ def route_estimate(shipment):
     return km, hours
 
 
+def available_market_shipments(user):
+    return (
+        Shipment.objects.filter(status="approved", driver__isnull=True)
+        .exclude(passes__driver=user)
+        .exclude(offer_expires_at__lt=timezone.now())
+    )
+
+
 def search_market(user, origin="", destination=""):
-    if not driver_market_enabled(user):
-        raise PermissionDenied(DOCS_REQUIRED)
-    qs = Shipment.objects.filter(status="approved").exclude(passes__driver=user)
-    qs = qs.exclude(offer_expires_at__lt=timezone.now())
-    if origin:
-        qs = qs.filter(origin__icontains=origin.strip())
-    if destination:
-        city = lookup(destination.strip())
-        if city:
+    if user.role != "driver":
+        raise PermissionDenied("بازار بار برای رانندگان است.")
+    qs = available_market_shipments(user)
+    for field, query in (("origin", origin), ("destination", destination)):
+        query = query.strip()
+        if not query:
+            continue
+        province = query.removeprefix("استان ").strip()
+        cities = PROVINCE_CITIES.get(province)
+        city = lookup(query)
+        if cities and (query != province or not city or city["name"] != query):
+            names = {province}
+            for entry in cities:
+                name = entry["name"]
+                names.update((name, name.replace("\u200c", ""), name.replace("\u200c", " ")))
             qs = qs.filter(
-                Q(destination__icontains=destination.strip())
-                | Q(destination__icontains=city["province"])
+                Q(**{f"{field}__in": names})
+                | Q(**{f"{field}__icontains": "استان " + province})
             )
         else:
-            qs = qs.filter(destination__icontains=destination.strip())
+            qs = qs.filter(**{f"{field}__icontains": query})
     return qs.order_by("-created_at")[:30]
 
 
 def nearby_market(user, lat, lng, dest_province="", band=50):
-    if not driver_market_enabled(user):
-        raise PermissionDenied(DOCS_REQUIRED)
+    if user.role != "driver":
+        raise PermissionDenied("بازار بار برای رانندگان است.")
     try:
         lat = float(lat)
         lng = float(lng)
@@ -441,14 +471,11 @@ def nearby_market(user, lat, lng, dest_province="", band=50):
     if band not in (50, 100, 200, 500):
         band = 50
     province = lookup(dest_province)
+    province_name = province["province"] if province else dest_province
     rows = []
-    qs = (
-        Shipment.objects.filter(status="approved")
-        .exclude(passes__driver=user)
-        .exclude(offer_expires_at__lt=timezone.now())
-    )
-    for shipment in qs[:200]:
-        origin = shipment_origin(shipment)
+    city_only = not driver_market_enabled(user)
+    for shipment in available_market_shipments(user)[:200]:
+        origin = shipment_origin(shipment, city_only=city_only)
         if not origin:
             continue
         distance = haversine(lat, lng, origin[0], origin[1])
@@ -456,7 +483,6 @@ def nearby_market(user, lat, lng, dest_province="", band=50):
             continue
         if dest_province:
             dest_city = lookup(shipment.destination)
-            province_name = province["province"] if province else dest_province
             if province_name not in shipment.destination and not (
                 dest_city and dest_city["province"] == province_name
             ):
@@ -466,54 +492,83 @@ def nearby_market(user, lat, lng, dest_province="", band=50):
     return [{"distance_km": round(distance, 1), "shipment": shipment} for distance, shipment in rows]
 
 
-def request_phone_code(phone):
+PUBLIC_PHONE_ROLES = (User.Role.OWNER, User.Role.DRIVER)
+
+
+def request_phone_code(phone, role=None):
     phone = normalize_phone(phone)
-    if len(phone) != 11 or not phone.startswith("09") or not phone.isdigit():
+    if len(phone) != 11 or not phone.startswith("09") or not phone.isascii() or not phone.isdigit():
         raise ValidationError("شماره موبایل معتبر نیست.")
+    user = User.objects.filter(phone=phone).only("role", "is_active").first()
+    role = role or (user.role if user else None)
+    if user:
+        if not user.is_active or role != user.role or role == User.Role.OPERATOR:
+            return None
+    elif role not in PUBLIC_PHONE_ROLES:
+        return None
+
+    now = timezone.now()
     recent = PhoneLoginCode.objects.filter(
-        phone=phone, created_at__gte=timezone.now() - timedelta(minutes=10)
+        phone=phone, created_at__gte=now - timedelta(minutes=10)
     ).count()
     if recent >= 5:
         raise ValidationError("تعداد درخواست کد زیاد است. کمی بعد دوباره تلاش کنید.")
     code = f"{secrets.randbelow(10000):04d}"
-    PhoneLoginCode.objects.create(
+    record = PhoneLoginCode.objects.create(
         phone=phone,
-        code_hash=_hash(code),
-        expires_at=timezone.now() + timedelta(minutes=2),
+        code_hash=_hash(f"{role}:{code}"),
+        expires_at=now + timedelta(minutes=2),
     )
     queue_sms(phone, f"کد ورود نقطه بار: {code}")
-    if User.objects.filter(phone=phone, is_active=True).exists():
-        from .sms import send_pattern_sms
+    from .sms import send_pattern_sms
 
-        outcome = send_pattern_sms(phone, code)
-        if (
-            not outcome.get("sent")
-            and not outcome.get("skipped")
-            and not settings.DEMO_ENABLED
-        ):
-            raise ValidationError("ارسال پیامک انجام نشد. کمی بعد دوباره تلاش کنید.")
-    return phone
+    outcome = send_pattern_sms(phone, code)
+    if not outcome.get("sent") and not settings.DEMO_ENABLED:
+        record.expires_at = timezone.now()
+        record.save(update_fields=["expires_at"])
+        raise ValidationError("ارسال پیامک انجام نشد. کمی بعد دوباره تلاش کنید.")
+    return code
 
 
-def verify_phone_code(phone, code):
+def verify_phone_code(phone, code, role=None, *, allow_create=False):
     phone = normalize_phone(phone)
     code = str(code or "").strip().translate(
         str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
     )
-    record = (
-        PhoneLoginCode.objects.filter(phone=phone).order_by("-created_at").first()
-    )
-    if not record or record.expires_at < timezone.now() or record.attempts >= 5:
-        raise ValidationError("کد منقضی یا نامعتبر است.")
-    record.attempts += 1
-    record.save(update_fields=["attempts"])
-    if not secrets.compare_digest(record.code_hash, _hash(str(code or "").strip())):
-        raise ValidationError("کد واردشده اشتباه است.")
-    user = User.objects.filter(phone=phone, is_active=True).first()
-    if not user:
-        raise ValidationError("حسابی با این شماره پیدا نشد. ابتدا ثبت‌نام کنید.")
-    record.delete()
-    return user
+    with transaction.atomic():
+        record = (
+            PhoneLoginCode.objects.select_for_update()
+            .filter(phone=phone)
+            .order_by("-created_at", "-pk")
+            .first()
+        )
+        now = timezone.now()
+        if not record or record.expires_at <= now or record.attempts >= 5:
+            raise ValidationError("کد منقضی یا نامعتبر است.")
+        user = User.objects.filter(phone=phone).first()
+        role = role or (user.role if user else None)
+        if secrets.compare_digest(record.code_hash, _hash(f"{role}:{code}")):
+            if user is None and allow_create and role in PUBLIC_PHONE_ROLES:
+                user, created = User.objects.get_or_create(
+                    phone=phone,
+                    defaults={
+                        "username": "u" + uuid4().hex,
+                        "role": role,
+                        "password": make_password(None),
+                    },
+                )
+                if created and role == User.Role.DRIVER:
+                    DriverProfile.objects.create(user=user)
+            if user is None or not user.is_active or role != user.role:
+                raise PermissionDenied("این حساب به پنل انتخاب‌شده دسترسی ندارد.")
+            # Keep the latest record to prevent replay and preserve the request limit.
+            record.expires_at = now
+            record.save(update_fields=["expires_at"])
+            return user
+
+        record.attempts += 1
+        record.save(update_fields=["attempts"])
+    raise ValidationError("کد واردشده اشتباه است.")
 
 
 def driver_summary(user):
@@ -532,14 +587,10 @@ def driver_summary(user):
                 {"label": doc.get_kind_display(), "note": doc.note, "kind": doc.kind}
             )
     return {
-        "offered": Shipment.objects.filter(status="approved")
-        .exclude(passes__driver=user)
-        .exclude(offer_expires_at__lt=timezone.now())
-        .count()
-        if driver_market_enabled(user)
-        else 0,
+        "offered": available_market_shipments(user).count(),
         "active": trips.filter(status__in=ACTIVE_TRIP).exclude(status="delivered").count(),
         "completed": trips.filter(status__in=["delivered", "completed"]).count(),
+        "history": trips.filter(status__in=["delivered", "completed", "cancelled"]).count(),
         "rating": round(sum(scores) / len(scores), 1) if scores else None,
         "mission_count": trips.exclude(status="cancelled").count(),
         "joined": user.date_joined,
@@ -555,6 +606,6 @@ def places_payload(query=""):
         cities = [
             city
             for city in CITIES
-            if query in city["name"] or query in city["province"]
+            if city_key(query) in city_key(city["name"]) or city_key(query) in city_key(city["province"])
         ]
-    return {"provinces": sorted({city["province"] for city in CITIES}), "cities": cities}
+    return {"provinces": sorted(PROVINCE_CITIES), "cities": cities}

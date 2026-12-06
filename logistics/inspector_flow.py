@@ -6,7 +6,8 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from .models import Inspection, InspectionPhoto, InspectorAccount, Notification, Shipment, User
+from .realtime import notify_one
+from .models import Inspection, InspectionPhoto, InspectorAccount, Shipment, User
 from .services import audit, event
 
 CHECKLIST = [
@@ -153,7 +154,7 @@ def save_inspection_report(user, shipment_id, payload):
         report.passed = False
         event(shipment, user, "گزارش بازرسی برای مرکز عملیات ارسال شد.")
         for operator in User.objects.filter(role="operator", is_active=True)[:10]:
-            Notification.objects.create(
+            notify_one(
                 user=operator,
                 shipment=shipment,
                 title=f"گزارش بازرسی {shipment.code}",
@@ -171,14 +172,14 @@ def _release(shipment, user, note):
         shipment.save(update_fields=["status", "hold_resume", "updated_at"])
     event(shipment, user, note)
     if shipment.driver_id:
-        Notification.objects.create(
+        notify_one(
             user_id=shipment.driver_id,
             shipment=shipment,
             title="بازرسی تأیید شد",
             body=note[:180],
         )
     if shipment.owner_id:
-        Notification.objects.create(
+        notify_one(
             user_id=shipment.owner_id,
             shipment=shipment,
             title="بازرسی تأیید شد",
@@ -194,7 +195,7 @@ def _stop(shipment, user, note):
     event(shipment, user, "توقف به‌خاطر مغایرت: " + note[:180])
     for person_id in (shipment.driver_id, shipment.owner_id):
         if person_id:
-            Notification.objects.create(
+            notify_one(
                 user_id=person_id,
                 shipment=shipment,
                 title="مأموریت موقتاً متوقف شد",

@@ -58,10 +58,14 @@ def driver_documents_valid(user):
     return bool(
         profile
         and profile.status == "approved"
-        and profile.license_expiry
-        and profile.license_expiry > today
-        and profile.insurance_expiry
-        and profile.insurance_expiry > today
+        and (
+            (profile.license_expiry is None and profile.license_number)
+            or (profile.license_expiry is not None and profile.license_expiry > today)
+        )
+        and (
+            profile.license_number
+            or (profile.insurance_expiry and profile.insurance_expiry > today)
+        )
     )
 
 
@@ -70,6 +74,14 @@ def national_id_ok(value):
         return False
     total = sum(int(value[i]) * (10 - i) for i in range(9)) % 11
     return int(value[9]) == (total if total < 2 else 11 - total)
+
+
+def owner_identity_fields_complete(user):
+    postal = user.postal_code or ""
+    return bool(
+        user.first_name.strip() and user.last_name.strip()
+        and national_id_ok(user.national_id) and len(postal) == 10 and postal.isdigit()
+    )
 
 
 def owner_ready(user):
@@ -94,12 +106,7 @@ def owner_ready(user):
 def owner_block_message(user):
     if owner_ready(user):
         return ""
-    if not national_id_ok(user.national_id):
-        return "برای ثبت بار، کد ملی معتبر لازم است."
-    postal = user.postal_code or ""
-    if not (len(postal) == 10 and postal.isdigit()):
-        return "برای ثبت بار، کد پستی ۱۰ رقمی لازم است."
-    return "تا تأیید احراز هویت، ثبت بار ممکن نیست."
+    return "برای ثبت بار، پروفایل خود را در «پرونده و مدارک من» تکمیل کنید."
 
 
 def driver_market_enabled(user):

@@ -1,11 +1,10 @@
-from django.contrib.auth.password_validation import validate_password
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
 from drf_spectacular.types import OpenApiTypes
 from .models import *
-from .services import driver_market_enabled, national_id_ok
+from .services import driver_market_enabled, national_id_ok, owner_block_message
 
 
 def clean_national_id(value):
@@ -22,17 +21,26 @@ class UserSerializer(serializers.ModelSerializer):
     driver_market_enabled = serializers.SerializerMethodField()
     avatar_url = serializers.SerializerMethodField()
     kyc_status = serializers.SerializerMethodField()
+    owner_shipment_block = serializers.SerializerMethodField()
+    driver_onboarding_status = serializers.SerializerMethodField()
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        if getattr(self.instance, "role", None) == "owner":
+        if getattr(self.instance, "role", None) in (User.Role.OWNER, User.Role.DRIVER):
             self.fields["phone"].read_only = True
+
+    def get_owner_shipment_block(self, obj) -> str:
+        return owner_block_message(obj)
 
     def get_kyc_status(self, obj) -> str:
         try:
             return obj.owner_identity.status
         except OwnerIdentity.DoesNotExist:
             return "missing"
+
+    def get_driver_onboarding_status(self, obj) -> str:
+        profile = getattr(obj, "driver_profile", None) if obj.role == "driver" else None
+        return profile.status if profile else ""
 
     def get_driver_market_enabled(self, obj) -> bool:
         return driver_market_enabled(obj)
@@ -82,6 +90,8 @@ class UserSerializer(serializers.ModelSerializer):
             "capabilities",
             "vehicle",
             "kyc_status",
+            "owner_shipment_block",
+            "driver_onboarding_status",
         ]
         read_only_fields = ["id", "username", "role", "verified", "capabilities"]
 
@@ -100,87 +110,6 @@ class UserSerializer(serializers.ModelSerializer):
         if value and (len(value) != 10 or not value.isdigit()):
             raise serializers.ValidationError("کد پستی ۱۰ رقمی وارد کنید.")
         return value
-
-
-class RegistrationSerializer(serializers.ModelSerializer):
-    role = serializers.ChoiceField(
-        choices=[("owner", "صاحب بار"), ("driver", "راننده")]
-    )
-    username = serializers.CharField(required=False, allow_blank=True)
-    password = serializers.CharField(write_only=True, required=False, allow_blank=True)
-
-    class Meta:
-        model = User
-        fields = [
-            "username",
-            "password",
-            "first_name",
-            "last_name",
-            "phone",
-            "email",
-            "role",
-            "company",
-        ]
-
-    def validate_role(self, value):
-        if value not in ["owner", "driver"]:
-            raise serializers.ValidationError(
-                "ثبت‌نام عمومی تنها برای صاحب بار و راننده است."
-            )
-        return value
-
-    def validate_phone(self, value):
-        if User.objects.filter(phone=value).exists():
-            raise serializers.ValidationError(
-                "این شماره قبلاً ثبت شده است. با کد پیامکی وارد شوید."
-            )
-        return value
-
-    def validate(self, data):
-        password = data.get("password") or ""
-        if password:
-            validate_password(password)
-        else:
-            required = {
-                field: "این فیلد الزامی است."
-                for field in ("first_name", "last_name")
-                if not str(data.get(field) or "").strip()
-            }
-            if required:
-                raise serializers.ValidationError(required)
-        if data["role"] == "driver":
-            required = {
-                field: "این فیلد الزامی است."
-                for field in ("first_name", "last_name")
-                if not str(data.get(field) or "").strip()
-            }
-            if required:
-                raise serializers.ValidationError(required)
-        return data
-
-    def _username_for(self, phone):
-        base = "u" + phone
-        username = base
-        suffix = 1
-        while User.objects.filter(username=username).exists():
-            suffix += 1
-            username = f"{base}-{suffix}"
-        return username
-
-    @transaction.atomic
-    def create(self, data):
-        password = data.pop("password", "") or None
-        if not str(data.get("username") or "").strip():
-            data["username"] = self._username_for(data["phone"])
-        if password:
-            user = User.objects.create_user(password=password, **data)
-        else:
-            user = User(**data)
-            user.set_unusable_password()
-            user.save()
-        if user.role == "driver":
-            DriverProfile.objects.create(user=user)
-        return user
 
 
 class VehicleSerializer(serializers.ModelSerializer):
@@ -294,6 +223,13 @@ class LocationSerializer(serializers.ModelSerializer):
 
 
 class ShipmentSerializer(serializers.ModelSerializer):
+    market_preview_fields = (
+        "id", "code", "title", "status", "origin", "destination", "vehicle_type",
+        "cargo_type", "packaging", "weight", "package_count", "length_m", "width_m",
+        "height_m", "price", "pickup_date", "pickup_window", "urgency", "sensitive",
+        "requires_inspector", "offer_expires_at", "created_at",
+    )
+
     owner_name = serializers.CharField(source="owner.get_full_name", read_only=True)
     driver_name = serializers.CharField(
         source="driver.get_full_name", read_only=True, default=""
@@ -330,6 +266,11 @@ class ShipmentSerializer(serializers.ModelSerializer):
 
         data = super().to_representation(obj)
         user = self.context["request"].user
+        if user.role == "driver" and obj.driver_id != user.id and not driver_market_enabled(user):
+            return {
+                **{field: data[field] for field in self.market_preview_fields},
+                "destination_locked": True,
+            }
         km, hours = route_estimate(obj)
         data["route_km"] = km
         data["eta_hours"] = hours

@@ -25,6 +25,7 @@ from rest_framework.views import APIView
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiParameter
 from drf_spectacular.types import OpenApiTypes
 from .realtime import enqueue, notify_one, notify_many
+from .operations import validate_identity_image
 from .schema import *
 from .models import *
 from .serializers import *
@@ -38,7 +39,9 @@ from .inspector_flow import (
 )
 from .driver_flow import (
     conversation_messages,
+    PUBLIC_PHONE_ROLES,
     accept_shipment,
+    available_market_shipments,
     add_delivery_photo,
     complete_delivery,
     decline_shipment,
@@ -65,6 +68,7 @@ from .services import (
     event,
     issue_waybill,
     owner_block_message,
+    owner_identity_fields_complete,
     record_penalty,
     replace_driver,
     resolve_alert,
@@ -114,10 +118,16 @@ class LoginView(APIView):
             return Response(
                 {"detail": "این حساب به پنل انتخاب‌شده دسترسی ندارد."}, status=403
             )
+        if user.role in PUBLIC_PHONE_ROLES:
+            raise PermissionDenied("برای ورود به این پنل از کد پیامکی استفاده کنید.")
         from .security import verify_login
 
         verify_login(user, data.validated_data.get("code", ""))
         login(request, user)
+        if "remember" in data.validated_data:
+            request.session.set_expiry(
+                settings.REMEMBER_SESSION_AGE if data.validated_data["remember"] else 0
+            )
         audit(user, "auth.login", user)
         return Response(UserSerializer(user).data)
 
@@ -127,15 +137,12 @@ class RegisterView(APIView):
     permission_classes = [AllowAny]
     throttle_classes = [LoginThrottle]
 
-    @extend_schema(request=RegistrationSerializer, responses={201: UserSerializer})
+    @extend_schema(request=None, responses={410: DetailResponse})
     def post(self, request):
-        serializer = RegistrationSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        if getattr(request, "portal_role", None) and request.portal_role != serializer.validated_data["role"]:
-            raise PermissionDenied("نقش ثبت‌نام با برنامه مطابقت ندارد.")
-        user = serializer.save()
-        login(request, user)
-        return Response(UserSerializer(user).data, status=201)
+        return Response(
+            {"detail": "برای ورود یا شروع همکاری از شماره موبایل و کد پیامکی استفاده کنید."},
+            status=410,
+        )
 
 
 @extend_schema(request=None, responses=DetailResponse)
@@ -148,12 +155,32 @@ def signout(request):
 @extend_schema(request=UserSerializer, responses=UserSerializer)
 @api_view(["GET", "PATCH"])
 def me(request):
-    if request.method == "PATCH":
-        serializer = UserSerializer(request.user, data=request.data, partial=True)
+    if request.method != "PATCH":
+        return Response(UserSerializer(request.user).data)
+    with transaction.atomic():
+        user = User.objects.select_for_update().get(pk=request.user.pk)
+        serializer = UserSerializer(user, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        identity = getattr(user, "owner_identity", None) if user.role == "owner" else None
+        driver = getattr(user, "driver_profile", None) if user.role == "driver" else None
+        protected = {"first_name", "last_name", "national_id"}
+        locked = False
+        if identity:
+            protected.update(("postal_code", "company"))
+            locked = identity.status == "approved" or (
+                identity.status == "pending" and identity.files.count() == 2
+                and owner_identity_fields_complete(user)
+            )
+        elif driver:
+            locked = driver.status in ("submitted", "approved")
+        if locked and any(
+            key in protected and value != getattr(user, key)
+            for key, value in serializer.validated_data.items()
+        ):
+            raise PermissionDenied("اطلاعات هویتی پروندهٔ در حال بررسی یا تأییدشده قابل تغییر نیست.")
         serializer.save()
-        audit(request.user, "profile.update", request.user)
-    return Response(UserSerializer(request.user).data)
+        audit(user, "profile.update", user)
+        return Response(serializer.data)
 
 
 @extend_schema(request=PasswordRequest, responses=DetailResponse)
@@ -202,8 +229,9 @@ def shipment_scope(user, market=True):
     if user.role == "owner":
         return qs.filter(owner=user)
     if user.role == "driver":
-        if market and driver_market_enabled(user):
-            return qs.filter(Q(driver=user) | Q(status="approved"))
+        if market:
+            offers = available_market_shipments(user).values("pk")
+            return qs.filter(Q(driver=user) | Q(pk__in=offers))
         return qs.filter(driver=user)
     if user.role == "inspector":
         return qs.filter(inspector=user)
@@ -220,7 +248,11 @@ class ShipmentViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return Shipment.objects.none()
-        qs = shipment_scope(self.request.user)
+        user = self.request.user
+        market = self.action in {"list", "retrieve", "accept", "decline"} or (
+            driver_market_enabled(user)
+        )
+        qs = shipment_scope(user, market=market)
         params = self.request.query_params
         if params.get("status"):
             qs = qs.filter(status=params["status"])
@@ -257,7 +289,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("ثبت بار فقط برای صاحب بار و اپراتور مجاز است.")
         blocked = owner_block_message(self.request.user)
         if blocked:
-            raise ValidationError(blocked)
+            raise ValidationError({"detail": blocked, "code": "owner_documents_required"})
         shipment = serializer.save(owner=self.request.user)
         event(shipment, self.request.user, "درخواست حمل ثبت شد و در انتظار بررسی است.")
 
@@ -896,10 +928,11 @@ def complaint_photo(request, pk):
 @api_view(["GET"])
 def owner_kyc_download(request, pk):
     document = get_object_or_404(OwnerKycFile, pk=pk)
-    if request.user.role != "operator" and document.identity.user_id != request.user.id:
+    if request.user.role != "operator" and not request.user.is_superuser and document.identity.user_id != request.user.id:
         raise PermissionDenied()
     try:
-        return FileResponse(document.file.open("rb"), as_attachment=True)
+        return FileResponse(document.file.open("rb"), as_attachment=request.query_params.get("preview") != "1",
+                            headers={"Cache-Control": "private, no-store"})
     except FileNotFoundError as error:
         from rest_framework.exceptions import NotFound
 
@@ -934,37 +967,6 @@ def avatar(request):
     return Response(UserSerializer(request.user).data)
 
 
-@extend_schema(request=None, responses=DetailResponse)
-@api_view(["POST"])
-@permission_classes([AllowAny])
-def otp_start(request):
-    from .driver_flow import request_phone_code
-    from .models import SmsOutbox
-
-    phone = request_phone_code(request.data.get("phone"))
-    payload = {"detail": "اگر این شماره برای صاحب بار باشد، کد پیامک می‌شود."}
-    if settings.DEMO_ENABLED:
-        sms = SmsOutbox.objects.filter(phone=phone).order_by("-id").first()
-        if sms and ":" in sms.body:
-            payload["demo_code"] = sms.body.rsplit(":", 1)[-1].strip()
-            payload["detail"] = "کد آزمایشی ساخته شد."
-    return Response(payload)
-
-
-@extend_schema(request=None, responses=UserSerializer)
-@api_view(["POST"])
-@permission_classes([AllowAny])
-def otp_confirm(request):
-    from .driver_flow import verify_phone_code
-
-    user = verify_phone_code(request.data.get("phone"), request.data.get("code"))
-    if user.role != "owner":
-        raise ValidationError("حساب صاحب بار با این شماره پیدا نشد.")
-    login(request, user)
-    audit(user, "auth.otp", user)
-    return Response(UserSerializer(user).data)
-
-
 @extend_schema(request=VehicleSerializer, responses=VehicleSerializer)
 @api_view(["GET", "PUT"])
 def vehicle(request):
@@ -976,16 +978,25 @@ def vehicle(request):
     with transaction.atomic():
         user = User.objects.select_for_update().get(pk=request.user.pk)
         obj = Vehicle.objects.filter(driver=user).first()
-        serializer = VehicleSerializer(obj, data=request.data)
+        availability_only = obj is not None and set(request.data) == {"available"}
+        serializer = VehicleSerializer(obj, data=request.data, partial=availability_only)
         serializer.is_valid(raise_exception=True)
-        changed = obj is None or any(
-            getattr(obj, key) != serializer.validated_data.get(key, getattr(obj, key))
-            for key in ["kind", "plate", "capacity", "license_number"]
+        profile = getattr(user, "driver_profile", None)
+        vehicle_changed = obj is None or any(
+            key != "available" and getattr(obj, key) != value
+            for key, value in serializer.validated_data.items()
         )
+        if vehicle_changed and profile:
+            if profile.status in ("submitted", "approved"):
+                raise PermissionDenied("اطلاعات خودروی پروندهٔ در حال بررسی یا تأییدشده قابل تغییر نیست.")
+            if profile.license_number and serializer.validated_data.get("license_number") != profile.license_number:
+                raise ValidationError("شماره گواهینامه باید با اطلاعات هویتی پرونده یکسان باشد.")
+            profile.status = "draft"
+            profile.save(update_fields=["status", "updated_at"])
+            if user.verified:
+                user.verified = False
+                user.save(update_fields=["verified"])
         serializer.save(driver=user)
-        if changed and DriverProfile.objects.filter(user=user).exists():
-            DriverProfile.objects.filter(user=user).update(status="draft")
-            User.objects.filter(pk=user.pk).update(verified=False)
     return Response(serializer.data)
 
 
@@ -1213,8 +1224,8 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return OwnerIdentity.objects.none()
-        qs = OwnerIdentity.objects.select_related("user").prefetch_related("files")
-        if self.request.user.role == "operator":
+        qs = OwnerIdentity.objects.select_related("user").prefetch_related("files").order_by("-updated_at", "-pk")
+        if self.request.user.role == "operator" or self.request.user.is_superuser:
             return qs
         return qs.filter(user=self.request.user)
 
@@ -1225,67 +1236,96 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
         id_type = request.data.get("id_type")
         if id_type not in ["national_card", "birth_certificate"]:
             raise ValidationError("شناسنامه یا کارت ملی را انتخاب کنید.")
+        user = User.objects.select_for_update().get(pk=request.user.pk)
         identity, created = OwnerIdentity.objects.get_or_create(
-            user=request.user,
+            user=user,
             defaults={"id_type": id_type, "status": "missing"},
         )
-        if identity.status == "approved":
-            raise ValidationError("هویت تأییدشده را نمی‌توان عوض کرد.")
-        identity.id_type = id_type
-        if identity.files.exists():
-            identity.status = "pending"
-        identity.save()
-        return Response(
-            OwnerIdentitySerializer(identity).data,
-            status=201 if created else 200,
-        )
+        if identity.status == "approved" or (
+            identity.status == "pending" and identity.files.count() == 2
+        ):
+            raise PermissionDenied("پروندهٔ در حال بررسی یا تأییدشده قابل تغییر نیست.")
+        if identity.id_type != id_type:
+            files = list(identity.files.all())
+            identity.files.all().delete()
+            for document in files:
+                transaction.on_commit(lambda file=document.file: file.delete(save=False))
+            identity.id_type = id_type
+            identity.status = "missing"
+            identity.note = ""
+            identity.save(update_fields=["id_type", "status", "note", "updated_at"])
+        return Response(OwnerIdentitySerializer(identity).data, status=201 if created else 200)
 
     @action(detail=True, methods=["post"])
+    @transaction.atomic
     def files(self, request, pk=None):
-        identity = self.get_object()
-        if identity.user_id != request.user.id or identity.status == "approved":
-            raise PermissionDenied()
+        user = User.objects.select_for_update().get(pk=request.user.pk)
+        identity = get_object_or_404(OwnerIdentity, pk=pk, user=user)
+        if user.role != "owner" or identity.status == "approved" or (
+            identity.status == "pending" and identity.files.count() == 2
+        ):
+            raise PermissionDenied("پروندهٔ در حال بررسی یا تأییدشده قابل تغییر نیست.")
+        if request.data.get("id_type", identity.id_type) != identity.id_type:
+            raise ValidationError("نوع مدرک تغییر کرده است. صفحه را تازه کنید.")
+        if not owner_identity_fields_complete(user):
+            raise ValidationError("ابتدا اطلاعات هویتی را تکمیل کنید.")
         slot = request.data.get("slot")
-        if slot not in ["document", "selfie"]:
-            raise ValidationError("بخش مدرک معتبر نیست.")
-        file = request.FILES.get("file")
-        if not file or file.size > 8 * 1024 * 1024:
-            raise ValidationError("تصویر معتبر با حجم حداکثر ۸ مگابایت انتخاب کنید.")
-        signature = file.read(16)
-        file.seek(0)
-        ext = file.name.rsplit(".", 1)[-1].lower()
-        valid = (
-            (ext in ["jpg", "jpeg"] and signature.startswith(b"\xff\xd8\xff"))
-            or (ext == "png" and signature.startswith(b"\x89PNG\r\n\x1a\n"))
-            or (
-                ext == "webp"
-                and signature.startswith(b"RIFF")
-                and signature[8:12] == b"WEBP"
-            )
-        )
-        if not valid:
-            raise ValidationError("فقط JPG، PNG و WEBP پذیرفته می‌شود.")
-        OwnerKycFile.objects.update_or_create(
+        if slot not in OwnerKycFile.Slot.values or len(request.FILES.getlist("file")) != 1:
+            raise ValidationError("برای هر بخش یک تصویر انتخاب کنید.")
+        file = validate_identity_image(request.FILES["file"])
+        previous = identity.files.filter(slot=slot).first()
+        document, _ = OwnerKycFile.objects.update_or_create(
             identity=identity, slot=slot, defaults={"file": file}
         )
-        identity.status = "pending"
+        if previous and previous.file.name != document.file.name:
+            transaction.on_commit(lambda: previous.file.delete(save=False))
+        # A rejected case can replace either image and then send the complete pair again.
+        if identity.status != "rejected":
+            identity.status = "pending" if identity.files.count() == 2 else "missing"
         identity.save(update_fields=["status", "updated_at"])
         return Response(OwnerIdentitySerializer(identity).data)
 
     @action(detail=True, methods=["post"])
-    def review(self, request, pk=None):
-        if request.user.role != "operator":
-            raise PermissionDenied()
-        identity = self.get_object()
-        status_value = request.data.get("status")
-        if status_value not in ["approved", "rejected"]:
-            raise ValidationError("نتیجه بررسی معتبر نیست.")
-        if status_value == "approved" and identity.files.count() < 2:
-            raise ValidationError("مدرک و سلفی هر دو باید بارگذاری شده باشند.")
-        identity.status = status_value
-        identity.note = (request.data.get("note") or "")[:500]
+    @transaction.atomic
+    def submit(self, request, pk=None):
+        user = User.objects.select_for_update().get(pk=request.user.pk)
+        identity = get_object_or_404(OwnerIdentity, pk=pk, user=user)
+        if identity.status != "rejected" or not owner_identity_fields_complete(user) or identity.files.count() != 2:
+            raise ValidationError("اطلاعات و هر دو تصویر را برای ارسال تکمیل کنید.")
+        identity.status = "pending"
+        identity.note = ""
         identity.save(update_fields=["status", "note", "updated_at"])
-        audit(request.user, "owner.kyc", identity, {"status": status_value})
+        return Response(OwnerIdentitySerializer(identity).data)
+
+    @action(detail=True, methods=["post"])
+    @transaction.atomic
+    def review(self, request, pk=None):
+        if request.user.role != "operator" and not request.user.is_superuser:
+            raise PermissionDenied()
+        account = self.get_object()
+        user = User.objects.select_for_update().get(pk=account.user_id)
+        identity = OwnerIdentity.objects.get(pk=account.pk)
+        outcome = request.data.get("status")
+        if outcome not in ("approved", "rejected"):
+            raise ValidationError("نتیجه بررسی معتبر نیست.")
+        submission = request.data.get("submission")
+        if identity.status != "pending" or (
+            submission and submission != OwnerIdentitySerializer(identity).data["updated_at"]
+        ):
+            raise ValidationError("پرونده تغییر کرده یا در انتظار بررسی نیست.")
+        if identity.files.count() != 2 or (outcome == "approved" and not owner_identity_fields_complete(user)):
+            raise ValidationError("اطلاعات هویتی و هر دو عکس باید تکمیل شده باشند.")
+        note = serializers.CharField(max_length=500, allow_blank=True).run_validation(request.data.get("note", ""))
+        identity.status = outcome
+        identity.note = note
+        identity.save(update_fields=["status", "note", "updated_at"])
+        approved = outcome == "approved"
+        notify_one(
+            user=user, kind="document",
+            title="مدارک احراز هویت تأیید شد" if approved else "مدارک احراز هویت نیاز به اصلاح دارد",
+            body="تصاویر شما تأیید شد. اکنون می‌توانید بار جدید ثبت کنید." if approved else note,
+        )
+        audit(request.user, "owner.kyc", identity, {"status": outcome})
         return Response(OwnerIdentitySerializer(identity).data)
 
 
@@ -1400,21 +1440,28 @@ def dashboard(request):
     )
 
 
+def phone_role(request, default=None):
+    portal = getattr(request, "portal_role", None)
+    role = request.data.get("role") or portal or default
+    if role and role not in (*PUBLIC_PHONE_ROLES, User.Role.INSPECTOR):
+        raise PermissionDenied("این پنل از ورود پیامکی استفاده نمی‌کند.")
+    if portal and role != portal:
+        raise PermissionDenied("نقش با پنل انتخاب‌شده مطابقت ندارد.")
+    return role
+
+
 @method_decorator(csrf_protect, name="dispatch")
 class OtpRequestView(APIView):
     permission_classes = [AllowAny]
     throttle_classes = [LoginThrottle]
+    default_role = None
 
     @extend_schema(request=OpenApiTypes.OBJECT, responses=DetailResponse, auth=[])
     def post(self, request):
-        phone = request_phone_code(request.data.get("phone"))
-        payload = {"detail": "اگر شماره در سامانه باشد، کد تأیید پیامک می‌شود."}
-        if settings.DEMO_ENABLED:
-            from .models import SmsOutbox
-
-            sms = SmsOutbox.objects.filter(phone=phone).order_by("-id").first()
-            if sms and ":" in sms.body:
-                payload["demo_code"] = sms.body.rsplit(":", 1)[-1].strip()
+        code = request_phone_code(request.data.get("phone"), phone_role(request, self.default_role))
+        payload = {"detail": "کد تأیید برای شماره مجاز پیامک می‌شود."}
+        if settings.DEMO_ENABLED and code:
+            payload["demo_code"] = code
         return Response(payload)
 
 
@@ -1422,22 +1469,24 @@ class OtpRequestView(APIView):
 class OtpVerifyView(APIView):
     permission_classes = [AllowAny]
     throttle_classes = [LoginThrottle]
+    default_role = None
+    allow_create = True
 
     @extend_schema(request=OpenApiTypes.OBJECT, responses=UserSerializer, auth=[])
     def post(self, request):
-        user = verify_phone_code(request.data.get("phone"), request.data.get("code"))
-        if getattr(request, "portal_role", None) and request.portal_role != user.role:
-            raise PermissionDenied("این حساب به برنامهٔ انتخاب‌شده دسترسی ندارد.")
-        role = request.data.get("role")
-        if role and role != user.role:
-            return Response({"detail": "این حساب به پنل انتخاب‌شده دسترسی ندارد."}, status=403)
-        if user.role not in ("owner", "driver"):
+        user = verify_phone_code(
+            request.data.get("phone"),
+            request.data.get("code"),
+            phone_role(request, self.default_role),
+            allow_create=self.allow_create,
+        )
+        if user.role not in PUBLIC_PHONE_ROLES:
             from .security import verify_login
 
             verify_login(user, request.data.get("mfa", ""))
         login(request, user)
         remember = request.data.get("remember") in [True, "true", "1", 1]
-        request.session.set_expiry(60 * 60 * 24 * 30 if remember else 0)
+        request.session.set_expiry(settings.REMEMBER_SESSION_AGE if remember else 0)
         audit(user, "auth.otp", user)
         return Response(UserSerializer(user).data)
 

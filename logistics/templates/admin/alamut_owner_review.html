@@ -1,0 +1,58 @@
+{% extends "admin/base_site.html" %}
+{% block breadcrumbs %}
+<nav class="breadcrumbs" aria-label="مسیر صفحه">
+    <a href="{% url 'admin:index' %}">پیشخوان</a> ›
+    <a href="{% url 'admin:logistics_owneridentity_changelist' %}">احراز هویت صاحب بار</a> ›
+    {{ owner }}
+</nav>
+{% endblock %}
+
+{% block content %}
+<div class="alamut-review">
+    <div class="alamut-review-summary">
+        <span class="alamut-status" data-status="{{ identity.status }}">{{ identity.get_status_display }}</span>
+        <span>{{ identity.get_id_type_display }}</span>
+    </div>
+    {% if identity.note %}<p class="alamut-callout">{{ identity.note }}</p>{% endif %}
+    <section class="alamut-card">
+        <h2>اطلاعات هویتی</h2>
+        <dl class="alamut-details">
+            <dt>نام و نام خانوادگی</dt><dd>{{ owner.get_full_name|default:"—" }}</dd>
+            <dt>همراه</dt><dd><bdi>{{ owner.phone }}</bdi></dd>
+            <dt>کد ملی</dt><dd><bdi>{{ owner.national_id|default:"—" }}</bdi></dd>
+            <dt>کد پستی</dt><dd><bdi>{{ owner.postal_code|default:"—" }}</bdi></dd>
+            {% if owner.company %}<dt>شرکت</dt><dd>{{ owner.company }}</dd>{% endif %}
+        </dl>
+    </section>
+    <section class="alamut-card">
+        <h2>تصاویر مدارک</h2>
+        <div class="alamut-documents">
+            {% for file in files %}
+            <div class="alamut-document">
+                <h3>{{ file.get_slot_display }}</h3>
+                <a class="alamut-download" href="{% url 'owner-kyc-download' file.pk %}?preview=1" target="_blank" rel="noopener">پیش‌نمایش تصویر</a>
+            </div>
+            {% empty %}
+            <p>تصویری بارگذاری نشده است.</p>
+            {% endfor %}
+        </div>
+    </section>
+    {% if can_review %}
+    <form method="post" class="alamut-card">
+        {% csrf_token %}
+        <input type="hidden" name="submission" value="{{ submission }}">
+        <div class="alamut-decision">
+            <label>نتیجهٔ بررسی
+                <select name="status" required>
+                    <option value="">انتخاب کنید</option>
+                    <option value="approved">تأیید مدارک</option>
+                    <option value="rejected">برگشت برای اصلاح</option>
+                </select>
+            </label>
+            <label>یادداشت برای صاحب بار <textarea name="note" rows="3" maxlength="500"></textarea></label>
+        </div>
+        <button type="submit" class="alamut-primary">ثبت نتیجهٔ بررسی</button>
+    </form>
+    {% endif %}
+</div>
+{% endblock %}

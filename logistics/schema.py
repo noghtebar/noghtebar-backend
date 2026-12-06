@@ -59,6 +59,7 @@ class DetailResponse(serializers.Serializer):
 class CsrfResponse(serializers.Serializer):
     csrfToken = serializers.CharField()
     demo_enabled = serializers.BooleanField()
+    local_login_codes = serializers.BooleanField()
 
 
 class HealthResponse(serializers.Serializer):

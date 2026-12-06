@@ -1,6 +1,7 @@
 """Driver accept, waybill, proof of delivery, chat, search and phone login."""
 
 import hashlib
+import logging
 import math
 import secrets
 from uuid import uuid4
@@ -495,6 +496,10 @@ def nearby_market(user, lat, lng, dest_province="", band=50):
 PUBLIC_PHONE_ROLES = (User.Role.OWNER, User.Role.DRIVER)
 
 
+def local_login_codes_enabled():
+    return settings.DEBUG and settings.LOCAL_LOGIN_CODES
+
+
 def request_phone_code(phone, role=None):
     phone = normalize_phone(phone)
     if len(phone) != 11 or not phone.startswith("09") or not phone.isascii() or not phone.isdigit():
@@ -502,7 +507,9 @@ def request_phone_code(phone, role=None):
     user = User.objects.filter(phone=phone).only("role", "is_active").first()
     role = role or (user.role if user else None)
     if user:
-        if not user.is_active or role != user.role or role == User.Role.OPERATOR:
+        if not user.is_active or role != user.role:
+            return None
+        if role == User.Role.OPERATOR and not local_login_codes_enabled():
             return None
     elif role not in PUBLIC_PHONE_ROLES:
         return None
@@ -519,6 +526,12 @@ def request_phone_code(phone, role=None):
         code_hash=_hash(f"{role}:{code}"),
         expires_at=now + timedelta(minutes=2),
     )
+    if local_login_codes_enabled():
+        logging.getLogger(__name__).info(
+            "[LOCAL OTP] panel=%s phone=***%s code=%s", role, phone[-4:], code
+        )
+        return code
+
     queue_sms(phone, f"کد ورود نقطه بار: {code}")
     from .sms import send_pattern_sms
 
@@ -547,6 +560,8 @@ def verify_phone_code(phone, code, role=None, *, allow_create=False):
             raise ValidationError("کد منقضی یا نامعتبر است.")
         user = User.objects.filter(phone=phone).first()
         role = role or (user.role if user else None)
+        if role == User.Role.OPERATOR and not local_login_codes_enabled():
+            raise PermissionDenied("این پنل از ورود پیامکی استفاده نمی‌کند.")
         if secrets.compare_digest(record.code_hash, _hash(f"{role}:{code}")):
             if user is None and allow_create and role in PUBLIC_PHONE_ROLES:
                 user, created = User.objects.get_or_create(

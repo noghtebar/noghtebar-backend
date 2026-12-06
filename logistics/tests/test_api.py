@@ -1052,6 +1052,59 @@ class PhoneEntryTests(TestCase):
         result = self.otp("verify", phone, "driver", code=code)
         self.assertEqual(result.status_code, 200, result.data)
 
+    @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=True)
+    @patch("logistics.sms.send_pattern_sms")
+    def test_local_phone_entry_delivers_codes_only_to_the_console(self, send):
+        for index, role in enumerate(("owner", "driver", "inspector", "operator")):
+            with self.subTest(role=role):
+                cache.clear()
+                phone = f"0912000097{index}"
+                if role in ("inspector", "operator"):
+                    User.objects.create_user(username=role, role=role, phone=phone)
+                self.assertTrue(self.client.get("/api/auth/csrf/").data["local_login_codes"])
+                with self.assertLogs("logistics.driver_flow", level="INFO") as logs:
+                    started = self.otp("request", phone, role)
+                self.assertEqual(started.status_code, 200, started.data)
+                self.assertNotIn("demo_code", started.data)
+                self.assertEqual(len(logs.output), 1)
+                console_line = logs.output[0]
+                self.assertIn(f"[LOCAL OTP] panel={role} phone=***{phone[-4:]} code=", console_line)
+                self.assertNotIn(phone, console_line)
+                code = console_line.rsplit("=", 1)[-1]
+                result = self.otp("verify", phone, role, code=code)
+                self.assertEqual(result.status_code, 200, result.data)
+                self.assertEqual(result.data["role"], role)
+                self.client.logout()
+                self.assertEqual(self.otp("verify", phone, role, code=code).status_code, 400)
+        send.assert_not_called()
+        self.assertFalse(SmsOutbox.objects.exists())
+
+    @override_settings(DEBUG=False, LOCAL_LOGIN_CODES=True)
+    def test_local_login_option_is_unavailable_without_debug(self):
+        self.assertFalse(self.client.get("/api/auth/csrf/").data["local_login_codes"])
+        self.assertEqual(self.otp("request", "09120000974", "operator").status_code, 403)
+
+    @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=True)
+    def test_local_operator_otp_requires_mfa_when_enabled(self):
+        import pyotp
+        from logistics.security import encrypt
+
+        phone = "09120000975"
+        user = User.objects.create_user(username="operator", role="operator", phone=phone)
+        totp = pyotp.TOTP(pyotp.random_base32())
+        AccountSecurity.objects.create(user=user, enabled=True, secret=encrypt(totp.secret))
+
+        with self.assertLogs("logistics.driver_flow", level="INFO") as logs:
+            self.otp("request", phone, "operator")
+        code = logs.output[0].rsplit("=", 1)[-1]
+        self.assertEqual(self.otp("verify", phone, "operator", code=code).status_code, 400)
+
+        with self.assertLogs("logistics.driver_flow", level="INFO") as logs:
+            self.otp("request", phone, "operator")
+        code = logs.output[0].rsplit("=", 1)[-1]
+        response = self.otp("verify", phone, "operator", code=code, mfa=totp.now())
+        self.assertEqual(response.status_code, 200, response.data)
+
     def test_phone_challenge_cannot_create_account_in_another_role(self):
         phone = "09120000983"
         code = self.otp("request", phone, "owner").data["demo_code"]

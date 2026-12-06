@@ -189,6 +189,7 @@ EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "0") == "1"
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "no-reply@localhost")
 EMAIL_TIMEOUT = 10
 SMS_PROVIDER = os.getenv("SMS_PROVIDER", "melipayamak").strip().lower()
+LOCAL_LOGIN_CODES = os.getenv("LOCAL_LOGIN_CODES", "0") == "1"
 SMS_IR_API_KEY = os.getenv("SMS_IR_API_KEY", "").strip()
 SMS_IR_TEMPLATE_ID = os.getenv("SMS_IR_TEMPLATE_ID", "").strip()
 SMS_IR_CODE_PARAMETER = os.getenv("SMS_IR_CODE_PARAMETER", "Code").strip()

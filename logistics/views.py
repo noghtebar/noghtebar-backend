@@ -47,6 +47,7 @@ from .driver_flow import (
     decline_shipment,
     driver_summary,
     issue_waybill as issue_trip_waybill,
+    local_login_codes_enabled,
     nearby_market,
     places_payload,
     post_message,
@@ -91,7 +92,11 @@ class ContactThrottle(AnonRateThrottle):
 @permission_classes([AllowAny])
 def csrf(request):
     return Response(
-        {"csrfToken": get_token(request), "demo_enabled": settings.DEMO_ENABLED}
+        {
+            "csrfToken": get_token(request),
+            "demo_enabled": settings.DEMO_ENABLED,
+            "local_login_codes": local_login_codes_enabled(),
+        }
     )
 
 
@@ -1444,7 +1449,10 @@ def dashboard(request):
 def phone_role(request, default=None):
     portal = getattr(request, "portal_role", None)
     role = request.data.get("role") or portal or default
-    if role and role not in (*PUBLIC_PHONE_ROLES, User.Role.INSPECTOR):
+    allowed_roles = (*PUBLIC_PHONE_ROLES, User.Role.INSPECTOR)
+    if local_login_codes_enabled():
+        allowed_roles += (User.Role.OPERATOR,)
+    if role and role not in allowed_roles:
         raise PermissionDenied("این پنل از ورود پیامکی استفاده نمی‌کند.")
     if portal and role != portal:
         raise PermissionDenied("نقش با پنل انتخاب‌شده مطابقت ندارد.")
@@ -1460,6 +1468,8 @@ class OtpRequestView(APIView):
     @extend_schema(request=OpenApiTypes.OBJECT, responses=DetailResponse, auth=[])
     def post(self, request):
         code = request_phone_code(request.data.get("phone"), phone_role(request, self.default_role))
+        if local_login_codes_enabled():
+            return Response({"detail": "کد ورود شمارهٔ مجاز در ترمینال بک‌اند نمایش داده می‌شود."})
         payload = {"detail": "کد تأیید برای شماره مجاز پیامک می‌شود."}
         if settings.DEMO_ENABLED and code:
             payload["demo_code"] = code

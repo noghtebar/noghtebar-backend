@@ -197,3 +197,17 @@ PASSWORD_RESET_TIMEOUT = 1800
 
 SECURITY_ENCRYPTION_KEY = os.getenv("SECURITY_ENCRYPTION_KEY", SECRET_KEY)
 CSRF_FAILURE_VIEW = "logistics.errors.csrf_failure"
+
+ASGI_APPLICATION = "config.asgi.application"
+CHANNEL_LAYERS = {
+    "default": {
+        "BACKEND": "channels_redis.core.RedisChannelLayer",
+        "CONFIG": {"hosts": [os.environ["REALTIME_REDIS_URL"]], "prefix": "alamut-realtime"},
+    } if os.getenv("REALTIME_REDIS_URL") else {
+        "BACKEND": "channels.layers.InMemoryChannelLayer",
+    }
+}
+
+PUSH_PUBLIC_KEY = os.getenv("PUSH_PUBLIC_KEY", "")
+PUSH_PRIVATE_KEY = os.getenv("PUSH_PRIVATE_KEY", "")
+PUSH_SUBJECT = os.getenv("PUSH_SUBJECT", "")

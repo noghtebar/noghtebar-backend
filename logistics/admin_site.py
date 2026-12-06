@@ -5,6 +5,7 @@ from django import forms
 from django.contrib import admin, messages
 from django.contrib.admin.forms import AdminAuthenticationForm
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.db.models import Prefetch
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
@@ -24,7 +25,8 @@ from .models import (
     Ticket,
     User,
 )
-from .services import TRANSITIONS
+from .realtime import notify_one
+from .services import TRANSITIONS, audit
 
 
 OPERATION_MODELS = {
@@ -90,6 +92,18 @@ def review_payload(form):
     }
 
 
+class NotificationForm(forms.Form):
+    username = forms.CharField(label="نام کاربری گیرنده", max_length=150)
+    title = forms.CharField(label="عنوان", max_length=180)
+    body = forms.CharField(label="متن", max_length=500, required=False, widget=forms.Textarea)
+
+    def clean_username(self):
+        user = User.objects.filter(username=self.cleaned_data["username"], is_active=True).first()
+        if user is None:
+            raise forms.ValidationError("کاربر فعالی با این نام پیدا نشد.")
+        return user
+
+
 class AlamutAdminSite(admin.AdminSite):
     site_header = "مدیریت نقطه بار"
     index_title = "پیشخوان مدیریت"
@@ -99,6 +113,10 @@ class AlamutAdminSite(admin.AdminSite):
     def get_urls(self):
         return [
             path(
+                "send-notification/", self.admin_view(self.send_notification),
+                name="alamut_send_notification",
+            ),
+            path(
                 "operations/",
                 self.admin_view(self.operations),
                 name="alamut_operations",
@@ -107,6 +125,23 @@ class AlamutAdminSite(admin.AdminSite):
             path("driver-map/", self.admin_view(self.driver_map), name="alamut_driver_map"),
             path("driver-map/positions/", self.admin_view(self.driver_map_positions), name="alamut_driver_map_positions"),
         ] + super().get_urls()
+
+    def send_notification(self, request):
+        self.require_monitoring(request)
+        form = NotificationForm(request.POST if request.method == "POST" else None)
+        if request.method == "POST" and form.is_valid():
+            recipient = form.cleaned_data["username"]
+            with transaction.atomic():
+                notice = notify_one(
+                    user=recipient, title=form.cleaned_data["title"], body=form.cleaned_data["body"]
+                )
+                audit(request.user, "notification.send", notice, {"recipient_id": recipient.pk})
+            messages.success(request, "اعلان ثبت شد.")
+            return redirect("admin:alamut_send_notification")
+        request.current_app = self.name
+        return TemplateResponse(request, "admin/alamut_send_notification.html", {
+            **self.each_context(request), "title": "ارسال اعلان", "form": form,
+        })
 
     def driver_map(self, request):
         self.require_monitoring(request)

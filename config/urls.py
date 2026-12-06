@@ -3,6 +3,7 @@ from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 from logistics import views as v
+from logistics.push import subscriptions as push_subscriptions
 from logistics import operations as o
 from logistics import security as s
 from logistics import editorial as e
@@ -21,6 +22,7 @@ router.register("incidents", o.IncidentViewSet, basename="incidents")
 router.register("addresses", o.AddressViewSet, basename="addresses")
 router.register("owner-identity", v.OwnerIdentityViewSet, basename="owner-identity")
 urlpatterns = [
+    path("api/push/subscriptions/", push_subscriptions),
     path("api/security/status/", s.security_status),
     path("api/security/mfa/setup/", s.mfa_setup),
     path("api/security/mfa/enable/", s.mfa_enable),

@@ -4,6 +4,7 @@ from math import asin, cos, radians, sin, sqrt
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError, PermissionDenied
+from .realtime import notify_many
 from .models import *
 
 ACTIVE_TRIP = [
@@ -28,7 +29,7 @@ def audit(user, action, obj, detail=None):
 
 def notify(shipment, title, body=""):
     ids = {shipment.owner_id, shipment.driver_id, shipment.inspector_id} - {None}
-    Notification.objects.bulk_create(
+    notify_many(
         [
             Notification(
                 user_id=i,

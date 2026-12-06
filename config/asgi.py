@@ -1,0 +1,52 @@
+import asyncio
+import logging
+import os
+from contextlib import suppress
+
+from channels.db import database_sync_to_async
+from django.conf import settings
+
+from channels.auth import AuthMiddlewareStack
+from channels.routing import ProtocolTypeRouter, URLRouter
+from django.core.asgi import get_asgi_application
+from django.urls import path
+
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+django_application = get_asgi_application()
+
+from logistics.consumers import PortalEvents
+from logistics.management.commands.deliver_realtime import drain
+
+
+async def local_delivery():
+    while True:
+        try:
+            await database_sync_to_async(drain)()
+        except Exception:
+            logging.getLogger(__name__).exception("Local realtime worker failed")
+        await asyncio.sleep(0.5)
+
+
+async def lifespan(scope, receive, send):
+    worker = None
+    while True:
+        event = await receive()
+        if event["type"] == "lifespan.startup":
+            if settings.DEBUG and not os.getenv("REALTIME_REDIS_URL"):
+                worker = asyncio.create_task(local_delivery())
+            await send({"type": "lifespan.startup.complete"})
+        elif event["type"] == "lifespan.shutdown":
+            if worker:
+                worker.cancel()
+                with suppress(asyncio.CancelledError):
+                    await worker
+            await send({"type": "lifespan.shutdown.complete"})
+            return
+
+application = ProtocolTypeRouter({
+    "lifespan": lifespan,
+    "http": django_application,
+    "websocket": AuthMiddlewareStack(URLRouter([
+        path("ws/v1/events/", PortalEvents.as_asgi()),
+    ])),
+})

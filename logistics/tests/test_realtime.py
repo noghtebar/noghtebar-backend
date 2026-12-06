@@ -1,0 +1,166 @@
+import asyncio
+import json
+from unittest.mock import patch
+
+from asgiref.testing import ApplicationCommunicator
+from channels.db import database_sync_to_async
+from django.conf import settings
+from django.db import transaction
+from django.test import Client, TransactionTestCase, override_settings
+from django.utils import timezone
+
+from config.asgi import application
+from logistics.management.commands.deliver_realtime import drain
+from logistics.models import Notification, PortalPushSubscription, RealtimeEvent, Shipment, User
+from logistics.realtime import enqueue, notify_one
+
+
+@override_settings(
+    MULTI_APP=True,
+    SITE_PUBLIC_URL="http://site.test",
+    ROLE_ORIGINS={"driver": "http://driver.test", "operator": "http://admin.test", "owner": "http://owner.test"},
+    ALLOWED_HOSTS=["driver.test", "admin.test"],
+    CHANNEL_LAYERS={"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}},
+)
+class RealtimeTests(TransactionTestCase):
+    def setUp(self):
+        self.driver = User.objects.create_user(username="recipient", phone="09120000001", role="driver")
+        self.other = User.objects.create_user(username="other", phone="09120000002", role="driver")
+        self.operator = User.objects.create_user(
+            username="staff", phone="09120000003", role="operator", is_staff=True, capabilities=["monitoring"]
+        )
+
+    def socket(self, client, host="driver.test", origin=None):
+        cookie = client.cookies[settings.SESSION_COOKIE_NAME].value
+        return ApplicationCommunicator(application, {
+            "type": "websocket", "path": "/ws/v1/events/",
+            "headers": [
+                (b"host", host.encode()),
+                (b"origin", (origin or f"http://{host}").encode()),
+                (b"cookie", f"{settings.SESSION_COOKIE_NAME}={cookie}".encode()),
+            ],
+        })
+
+    def test_committed_admin_notification_reaches_only_recipient(self):
+        clients = [Client(), Client(), Client()]
+        for client, user in zip(clients, [self.driver, self.other, self.operator]):
+            client.force_login(user)
+        driver, other, admin = clients
+
+        async def scenario():
+            wrong_origin = self.socket(driver, origin="http://owner.test")
+            await wrong_origin.send_input({"type": "websocket.connect"})
+            self.assertEqual((await wrong_origin.receive_output())["type"], "websocket.close")
+            await wrong_origin.send_input({"type": "websocket.disconnect", "code": 1000})
+            await wrong_origin.wait()
+
+            target, bystander = self.socket(driver), self.socket(other)
+            for tab in (target, bystander):
+                await tab.send_input({"type": "websocket.connect"})
+                self.assertEqual((await tab.receive_output())["type"], "websocket.accept")
+                self.assertEqual(json.loads((await tab.receive_output())["text"])["type"], "ready")
+
+            response = await database_sync_to_async(admin.post)(
+                "/django-admin/send-notification/",
+                {"username": self.driver.username, "title": "Test", "body": "Private"},
+                HTTP_HOST="admin.test",
+            )
+            self.assertEqual(response.status_code, 302)
+            await database_sync_to_async(drain)()
+            event = json.loads((await target.receive_output())["text"])
+            self.assertEqual(event["type"], "notifications.changed")
+            self.assertNotIn("body", event)
+            self.assertTrue(await bystander.receive_nothing())
+            summary = await database_sync_to_async(driver.get)(
+                "/api/notifications/summary/", HTTP_HOST="driver.test"
+            )
+            self.assertEqual(summary.json(), {"unread": 1})
+
+            await database_sync_to_async(driver.post)(
+                "/api/auth/logout/", HTTP_HOST="driver.test"
+            )
+            await database_sync_to_async(notify_one)(user=self.driver, title="After logout")
+            await database_sync_to_async(drain)()
+            self.assertEqual((await target.receive_output())["code"], 4401)
+            for tab in (target, bystander):
+                await tab.send_input({"type": "websocket.disconnect", "code": 1000})
+                await tab.wait()
+
+        asyncio.run(scenario())
+
+    def test_rollback_and_retry(self):
+        with transaction.atomic():
+            notify_one(user=self.driver, title="Rolled back")
+            transaction.set_rollback(True)
+        self.assertFalse(Notification.objects.exists())
+        self.assertFalse(RealtimeEvent.objects.exists())
+        notify_one(user=self.driver, title="Committed")
+        with patch(
+            "logistics.management.commands.deliver_realtime.deliver",
+            side_effect=ConnectionError("Redis offline"),
+        ), self.assertLogs(level="ERROR"):
+            drain()
+        self.assertEqual(RealtimeEvent.objects.get().attempts, 1)
+        self.assertTrue(Notification.objects.exists())
+        RealtimeEvent.objects.update(available_at=timezone.now())
+        drain()
+        self.assertFalse(RealtimeEvent.objects.exists())
+
+    def test_chat_groups_follow_current_assignment(self):
+        owner = User.objects.create_user(
+            username="owner", phone="09120000004", role="owner",
+        )
+        shipment = Shipment.objects.create(
+            owner=owner, driver=self.driver, weight=1, price=1000,
+            pickup_date=timezone.localdate(),
+        )
+        driver_client, owner_client = Client(), Client()
+        driver_client.force_login(self.driver)
+        owner_client.force_login(owner)
+
+        async def scenario():
+            driver = self.socket(driver_client)
+            owner_tab = self.socket(owner_client, host="owner.test")
+            for tab, channel in ((driver, "driver_operator"), (owner_tab, "owner_operator")):
+                await tab.send_input({"type": "websocket.connect"})
+                self.assertEqual((await tab.receive_output())["type"], "websocket.accept")
+                await tab.receive_output()
+                await tab.send_input({"type": "websocket.receive", "text": json.dumps({
+                    "type": "chat.subscribe", "resource_id": shipment.pk, "channel": channel,
+                })})
+                self.assertEqual(json.loads((await tab.receive_output())["text"])["type"], "chat.subscribed")
+
+            async def dispatch():
+                await database_sync_to_async(enqueue)(
+                    "shipment.messages.changed", resource_id=shipment.pk, channel="driver_operator",
+                )
+                await database_sync_to_async(drain)()
+
+            await dispatch()
+            self.assertEqual(json.loads((await driver.receive_output())["text"])["channel"], "driver_operator")
+            self.assertTrue(await owner_tab.receive_nothing())
+            await Shipment.objects.filter(pk=shipment.pk).aupdate(driver=self.other)
+            await dispatch()
+            self.assertTrue(await driver.receive_nothing())
+            for tab in (driver, owner_tab):
+                await tab.send_input({"type": "websocket.disconnect", "code": 1000})
+                await tab.wait()
+
+        asyncio.run(scenario())
+
+    @override_settings(PUSH_PUBLIC_KEY="public", PUSH_PRIVATE_KEY="private", PUSH_SUBJECT="mailto:test@example.test")
+    def test_push_is_queued_for_only_the_recipient(self):
+        for user in (self.driver, self.other):
+            PortalPushSubscription.objects.create(
+                user=user, endpoint_hash=str(user.pk), session_hash="test",
+                endpoint=f"https://fcm.googleapis.com/fcm/send/{user.pk}",
+            )
+        notify_one(user=self.driver, title="Push")
+        with patch("logistics.management.commands.deliver_realtime.deliver_push") as push:
+            drain()
+            self.assertFalse(push.called)
+            drain(push=True)
+            push.assert_called_once()
+            event = push.call_args.args[0]
+            self.assertEqual(event.user_id, self.driver.pk)
+            self.assertEqual(event.subscription_id, self.driver.portalpushsubscription_set.get().pk)

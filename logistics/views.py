@@ -22,8 +22,9 @@ from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError, PermissionDenied
 from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.views import APIView
-from drf_spectacular.utils import extend_schema, OpenApiParameter
+from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiParameter
 from drf_spectacular.types import OpenApiTypes
+from .realtime import enqueue, notify_one, notify_many
 from .schema import *
 from .models import *
 from .serializers import *
@@ -377,7 +378,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         serializer.save(shipment=shipment, driver=request.user)
         audit(request.user, "offer.create", shipment)
-        Notification.objects.create(
+        notify_one(
             user=shipment.owner,
             shipment=shipment,
             title="پیشنهاد جدید برای " + shipment.code,
@@ -442,7 +443,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
             shipment.save(update_fields=["status", "hold_resume", "updated_at"])
             for person in (shipment.driver, shipment.owner):
                 if person:
-                    Notification.objects.create(
+                    notify_one(
                         user=person,
                         shipment=shipment,
                         title="مأموریت موقتاً متوقف شد",
@@ -556,6 +557,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
 
     @extend_schema(responses=ShipmentMessageSerializer(many=True))
     @action(detail=True, methods=["get", "post"])
+    @transaction.atomic
     def messages(self, request, pk=None):
         shipment = self.get_object()
         user = request.user
@@ -589,7 +591,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
                 body=body,
                 channel="owner_operator",
             )
-            Notification.objects.bulk_create(
+            notify_many(
                 [
                     Notification(
                         user=operator,
@@ -600,6 +602,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
                     for operator in User.objects.filter(role="operator", is_active=True)[:15]
                 ]
             )
+            enqueue("shipment.messages.changed", resource_id=shipment.pk, channel="owner_operator")
             return Response(ShipmentMessageSerializer(message).data, status=201)
         if user.role == "driver":
             post_message(user, shipment.pk, body)
@@ -618,9 +621,10 @@ class ShipmentViewSet(viewsets.ModelViewSet):
         ShipmentMessage.objects.create(
             shipment=shipment, author=user, body=body, channel=channel
         )
+        enqueue("shipment.messages.changed", resource_id=shipment.pk, channel=channel)
         target = shipment.driver if channel == "driver_operator" else shipment.owner
         if target:
-            Notification.objects.create(
+            notify_one(
                 user=target,
                 shipment=shipment,
                 title=f"پیام اپراتور در {shipment.code}",
@@ -646,7 +650,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
         shipment.operator_price = amount
         shipment.price_status = "proposed"
         shipment.save(update_fields=["operator_price", "price_status", "updated_at"])
-        Notification.objects.create(
+        notify_one(
             user=shipment.owner,
             shipment=shipment,
             title=f"{shipment.code} · قیمت نهایی پیشنهاد شد",
@@ -1080,7 +1084,8 @@ class TicketViewSet(viewsets.ModelViewSet):
 
     @transaction.atomic
     def perform_create(self, serializer):
-        serializer.save(user=self.request.user)
+        ticket = serializer.save(user=self.request.user)
+        enqueue("ticket.changed", resource_id=ticket.pk)
 
     @extend_schema(request=MessageSerializer, responses=TicketSerializer)
     @action(detail=True, methods=["post"])
@@ -1094,14 +1099,17 @@ class TicketViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         serializer.save(ticket=ticket, author=request.user)
         ticket.save(update_fields=["updated_at"])
+        enqueue("ticket.changed", resource_id=ticket.pk)
         return Response(TicketSerializer(ticket).data)
 
     @extend_schema(request=None, responses=TicketSerializer)
     @action(detail=True, methods=["post"])
+    @transaction.atomic
     def close(self, request, pk=None):
         ticket = self.get_object()
         ticket.status = "closed"
         ticket.save(update_fields=["status", "updated_at"])
+        enqueue("ticket.changed", resource_id=ticket.pk)
         return Response(TicketSerializer(ticket).data)
 
 
@@ -1126,6 +1134,7 @@ class ComplaintViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("ثبت شکایت فقط برای صاحب بار مجاز است.")
         complaint = serializer.save(user=self.request.user)
         audit(self.request.user, "complaint.create", complaint)
+        enqueue("complaint.changed", resource_id=complaint.pk)
 
     @extend_schema(request=ComplaintReplySerializer, responses=ComplaintSerializer)
     @action(detail=True, methods=["post"])
@@ -1144,10 +1153,12 @@ class ComplaintViewSet(viewsets.ModelViewSet):
             body=serializer.validated_data["body"],
         )
         complaint.save(update_fields=["updated_at"])
+        enqueue("complaint.changed", resource_id=complaint.pk)
         return Response(ComplaintSerializer(complaint, context={"request": request}).data)
 
     @extend_schema(request=ComplaintStatusSerializer, responses=ComplaintSerializer)
     @action(detail=True, methods=["post"])
+    @transaction.atomic
     def review(self, request, pk=None):
         if request.user.role != "operator":
             raise PermissionDenied("تغییر وضعیت شکایت فقط برای اپراتور است.")
@@ -1156,6 +1167,7 @@ class ComplaintViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         complaint.status = serializer.validated_data["status"]
         complaint.save(update_fields=["status", "updated_at"])
+        enqueue("complaint.changed", resource_id=complaint.pk)
         audit(request.user, "complaint.review", complaint, {"status": complaint.status})
         return Response(ComplaintSerializer(complaint, context={"request": request}).data)
 
@@ -1281,18 +1293,28 @@ class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
             return Notification.objects.none()
         return Notification.objects.filter(user=self.request.user)
 
+    @extend_schema(responses=inline_serializer("NotificationSummary", fields={"unread": serializers.IntegerField()}))
+    @action(detail=False, methods=["get"])
+    def summary(self, request):
+        return Response({"unread": self.get_queryset().filter(read=False).count()})
+
     @extend_schema(request=None, responses=DetailResponse)
     @action(detail=False, methods=["post"])
+    @transaction.atomic
     def read_all(self, request):
-        self.get_queryset().update(read=True)
+        if self.get_queryset().filter(read=False).update(read=True):
+            enqueue("notifications.changed", user_id=request.user.pk)
         return Response({"detail": "اعلان‌ها خوانده شدند."})
 
     @extend_schema(request=None, responses=NotificationSerializer)
     @action(detail=True, methods=["post"])
+    @transaction.atomic
     def read(self, request, pk=None):
         notice = self.get_object()
-        notice.read = True
-        notice.save(update_fields=["read"])
+        if not notice.read:
+            notice.read = True
+            notice.save(update_fields=["read"])
+            enqueue("notifications.changed", user_id=request.user.pk)
         return Response(NotificationSerializer(notice).data)
 
 

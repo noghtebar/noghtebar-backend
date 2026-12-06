@@ -1566,3 +1566,22 @@ class SmsOutbox(models.Model):
         verbose_name = "پیامک خروجی"
         verbose_name_plural = "پیامک‌های خروجی"
         ordering = ["-created_at"]
+
+
+class RealtimeEvent(models.Model):
+    kind = models.CharField(max_length=40)
+    subscription_id = models.PositiveBigIntegerField(null=True)
+    user_id = models.PositiveBigIntegerField(null=True)
+    resource_id = models.PositiveBigIntegerField(null=True)
+    channel = models.CharField(max_length=24, blank=True)
+    attempts = models.PositiveIntegerField(default=0)
+    available_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+
+class PortalPushSubscription(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    endpoint_hash = models.CharField(max_length=64, unique=True)
+    endpoint = models.URLField(max_length=2048)
+    p256dh = models.CharField(max_length=100)
+    auth = models.CharField(max_length=24)
+    session_hash = models.CharField(max_length=64, db_index=True)

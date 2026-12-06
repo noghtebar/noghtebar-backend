@@ -40,6 +40,7 @@ services:
       MYSQL_PORT: 3306
       DB_ENGINE: mysql
       REDIS_URL: redis://redis:6379/1
+      REALTIME_REDIS_URL: redis://redis:6379/2
       MULTI_APP: "1"
       SITE_URL: ${SITE_URL:-https://noghtebar.ir}
       DRIVER_URL: ${DRIVER_URL:-https://driver.noghtebar.ir}
@@ -50,12 +51,30 @@ services:
       mysql: {condition: service_healthy}
       redis: {condition: service_healthy}
     volumes: ["private_media:/app/media", "admin_static:/app/staticfiles"]
-    command: ["sh", "-c", "python manage.py migrate --noinput && python manage.py collectstatic --noinput && gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 3 --threads 2 --timeout 60 --access-logfile -"]
+    command: ["sh", "-c", "python manage.py migrate --noinput && python manage.py collectstatic --noinput && exec uvicorn config.asgi:application --host 0.0.0.0 --port 8000 --workers 3 --ws-max-size 4096"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/')"]
       interval: 15s
       timeout: 5s
       retries: 10
+  realtime-worker:
+    logging: *bounded-logging
+    restart: unless-stopped
+    env_file: .env
+    environment: &realtime-worker-env
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      DB_ENGINE: mysql
+      REALTIME_REDIS_URL: redis://redis:6379/2
+    depends_on: {backend: {condition: service_healthy}}
+    command: ["python", "manage.py", "deliver_realtime"]
+  push-worker:
+    logging: *bounded-logging
+    restart: unless-stopped
+    env_file: .env
+    environment: *realtime-worker-env
+    depends_on: {backend: {condition: service_healthy}}
+    command: ["python", "manage.py", "deliver_realtime", "--push"]
   mail-worker:
     profiles: ["mail"]
     logging: *bounded-logging

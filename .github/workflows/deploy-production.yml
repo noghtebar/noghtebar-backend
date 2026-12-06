@@ -8,6 +8,11 @@ on:
   schedule:
     - cron: '11,26,41,56 * * * *'
   workflow_dispatch:
+    inputs:
+      frontend_sha:
+        description: Expected frontend main revision from its successful CI run
+        required: false
+        type: string
 
 concurrency:
   group: noghtebar-production
@@ -32,19 +37,27 @@ jobs:
       frontend: ${{ steps.release.outputs.frontend }}
       needed: ${{ steps.release.outputs.needed }}
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - name: Check approved revisions and last deployment
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_FRONTEND_SHA: ${{ inputs.frontend_sha }}
         shell: bash
         run: |
           set -euo pipefail
           if [[ $(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha) != "$GITHUB_SHA" ]]; then
             exit 0
           fi
-          frontend=$(curl --fail --silent --show-error --max-time 20 \
-            "https://api.github.com/repos/$FRONTEND_REPOSITORY/git/ref/heads/main" | jq -er .object.sha)
-          [[ $frontend =~ ^[0-9a-f]{40}$ ]]
+          source deploy/github-read.sh
+          frontend_ref=$(read_frontend_api "git/ref/heads/main")
+          frontend=$(jq -er '.object.sha | select(type == "string" and test("^[0-9a-f]{40}$"))' <<< "$frontend_ref")
+          if [[ -n $EXPECTED_FRONTEND_SHA && $frontend != "$EXPECTED_FRONTEND_SHA" ]]; then
+            echo "Frontend main has moved since the dispatch."
+            exit 0
+          fi
 
           previous=$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=production&task=noghtebar-release&per_page=1")
           previous_id=$(jq -r --arg sha "$GITHUB_SHA" --arg front "frontend=$frontend" \
@@ -55,8 +68,8 @@ jobs:
           fi
 
           backend_ci=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success&per_page=1" --jq .total_count)
-          frontend_ci=$(curl --fail --silent --show-error --max-time 20 \
-            "https://api.github.com/repos/$FRONTEND_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$frontend&event=push&status=success&per_page=1" | jq -er .total_count)
+          frontend_checks=$(read_frontend_api "actions/workflows/ci.yml/runs?head_sha=$frontend&event=push&status=success&per_page=1")
+          frontend_ci=$(jq -er '.total_count | select(type == "number")' <<< "$frontend_checks")
           if [[ $backend_ci == 0 || $frontend_ci == 0 ]]; then
             echo 'Waiting for both main revisions to pass CI.'
             exit 0
@@ -106,6 +119,9 @@ jobs:
       packages: read
       deployments: write
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
       - name: Activate verified images and record the deployment
         env:
           FRONTEND_SHA: ${{ needs.plan.outputs.frontend }}
@@ -116,8 +132,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          frontend_head=$(curl --fail --silent --show-error --max-time 20 \
-            "https://api.github.com/repos/$FRONTEND_REPOSITORY/git/ref/heads/main" | jq -er .object.sha)
+          source deploy/github-read.sh
+          frontend_ref=$(read_frontend_api "git/ref/heads/main")
+          frontend_head=$(jq -er '.object.sha | select(type == "string" and test("^[0-9a-f]{40}$"))' <<< "$frontend_ref")
           if [[ $(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha) != "$GITHUB_SHA" ||
                 $frontend_head != "$FRONTEND_SHA" ]]; then
             echo 'A newer revision is available for the next deployment.'

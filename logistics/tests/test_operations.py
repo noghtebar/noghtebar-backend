@@ -583,6 +583,34 @@ class OperationsTests(TestCase):
         self.driver.refresh_from_db()
         self.assertTrue(self.driver.verified)
 
+    def test_expired_approved_driver_can_renew_and_resubmit(self):
+        self.prepare()
+        self.assertEqual(self.review().status_code, 200)
+        DriverProfile.objects.filter(user=self.driver).update(license_expiry=timezone.localdate())
+        self.client.force_authenticate(self.driver)
+        self.assertTrue(self.client.get("/api/onboarding/").data["renewal_required"])
+
+        updated = self.put_profile()
+        self.assertEqual(updated.status_code, 200, updated.data)
+        self.assertEqual(updated.data["profile"]["status"], "draft")
+        self.driver.refresh_from_db()
+        self.assertFalse(self.driver.verified)
+        self.assertEqual(self.driver.credentials.get(kind="license").status, "rejected")
+        self.assertEqual(self.driver.credentials.get(kind="insurance").status, "approved")
+        self.assertEqual(self.post("onboarding/submit/", {}).status_code, 400)
+
+        replaced = self.client.post(
+            "/api/onboarding/documents/",
+            {"kind": "license", "file": self.image()},
+            format="multipart",
+        )
+        self.assertEqual(replaced.status_code, 201, replaced.data)
+        submitted = self.post("onboarding/submit/", {})
+        self.assertEqual(submitted.status_code, 200, submitted.data)
+        self.assertEqual(self.review().status_code, 200)
+        self.driver.refresh_from_db()
+        self.assertTrue(self.driver.verified)
+
     def test_driver_identity_and_license_photos_are_enough_for_approval(self):
         response = self.client.patch(
             "/api/onboarding/",

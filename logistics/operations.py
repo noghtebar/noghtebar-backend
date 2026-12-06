@@ -181,6 +181,32 @@ def credential_data(doc):
     }
 
 
+def expired_credential_kinds(profile):
+    today = timezone.localdate()
+    expired = set()
+    if (profile.license_expiry and profile.license_expiry <= today) or (
+        not profile.license_expiry and not profile.license_number
+    ):
+        expired.update(LICENSE_CREDENTIALS if profile.license_number else {"license"})
+    if not profile.license_number and (
+        not profile.insurance_expiry or profile.insurance_expiry <= today
+    ):
+        expired.add("insurance")
+    return expired
+
+
+def prepare_profile_edit(user, profile):
+    if profile.status == "submitted":
+        raise PermissionDenied("پروندهٔ در حال بررسی قابل تغییر نیست.")
+    if profile.status == "approved":
+        expired = expired_credential_kinds(profile)
+        if not expired:
+            raise PermissionDenied("پروندهٔ تأییدشده قابل تغییر نیست.")
+        user.credentials.filter(kind__in=expired).update(
+            status="rejected", note="اعتبار مدرک پایان یافته است. تصویر جدید را بارگذاری کنید."
+        )
+
+
 def profile_data(user):
     profile, _ = DriverProfile.objects.get_or_create(user=user)
     from .serializers import UserSerializer, VehicleSerializer
@@ -193,6 +219,7 @@ def profile_data(user):
         if hasattr(user, "vehicle")
         else None,
         "documents": [credential_data(d) for d in user.credentials.all()],
+        "renewal_required": profile.status == "approved" and bool(expired_credential_kinds(profile)),
         "required_documents": list(sorted(LICENSE_CREDENTIALS if profile.license_number else BASE_CREDENTIALS)),
         "identity_options": [sorted(pair) for pair in IDENTITY_PAIRS],
         "avatar_url": profile.avatar.url if profile.avatar else "",
@@ -224,8 +251,7 @@ def onboarding(request, driver_id=None):
         with transaction.atomic():
             user = User.objects.select_for_update().get(pk=user.pk)
             profile, _ = DriverProfile.objects.get_or_create(user=user)
-            if profile.status in ("submitted", "approved"):
-                raise PermissionDenied("پروندهٔ در حال بررسی یا تأییدشده قابل تغییر نیست.")
+            prepare_profile_edit(user, profile)
             serializer = ProfileSerializer(profile, data=request.data, partial=True)
             serializer.is_valid(raise_exception=True)
             previous_license = profile.license_number
@@ -249,8 +275,7 @@ def credential_upload(request):
     if kind not in dict(DriverCredential.KINDS):
         raise ValidationError("نوع مدرک معتبر نیست.")
     profile, _ = DriverProfile.objects.get_or_create(user=user)
-    if profile.status in ("submitted", "approved"):
-        raise PermissionDenied("پروندهٔ در حال بررسی یا تأییدشده قابل تغییر نیست.")
+    prepare_profile_edit(user, profile)
     if profile.license_number and kind not in LICENSE_CREDENTIALS:
         raise ValidationError("عکس گواهینامه یا سلفی با گواهینامه را انتخاب کنید.")
     if len(request.FILES.getlist("file")) != 1:

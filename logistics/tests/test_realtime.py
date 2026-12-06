@@ -74,7 +74,8 @@ class RealtimeTests(TransactionTestCase):
             summary = await database_sync_to_async(driver.get)(
                 "/api/notifications/summary/", HTTP_HOST="driver.test"
             )
-            self.assertEqual(summary.json(), {"unread": 1})
+            notice = await Notification.objects.aget(user=self.driver, title="Test")
+            self.assertEqual(summary.json(), {"unread": 1, "latest_unread_id": notice.pk})
 
             await database_sync_to_async(driver.post)(
                 "/api/auth/logout/", HTTP_HOST="driver.test"

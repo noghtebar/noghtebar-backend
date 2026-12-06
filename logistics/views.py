@@ -4,7 +4,7 @@ from django.contrib.auth import authenticate, login, logout, update_session_auth
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction, connection
-from django.db.models import Q, Sum, Count
+from django.db.models import Q, Sum, Count, Max
 from django.http import FileResponse, HttpResponse
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
@@ -1293,10 +1293,10 @@ class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
             return Notification.objects.none()
         return Notification.objects.filter(user=self.request.user)
 
-    @extend_schema(responses=inline_serializer("NotificationSummary", fields={"unread": serializers.IntegerField()}))
+    @extend_schema(responses=inline_serializer("NotificationSummary", fields={"unread": serializers.IntegerField(), "latest_unread_id": serializers.IntegerField(allow_null=True)}))
     @action(detail=False, methods=["get"])
     def summary(self, request):
-        return Response({"unread": self.get_queryset().filter(read=False).count()})
+        return Response(self.get_queryset().filter(read=False).aggregate(unread=Count("pk"), latest_unread_id=Max("pk")))
 
     @extend_schema(request=None, responses=DetailResponse)
     @action(detail=False, methods=["post"])

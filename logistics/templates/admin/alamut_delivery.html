@@ -1,0 +1,31 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<h2>صف تحویل</h2>
+<table>
+  <thead><tr><th>رویداد</th><th>در صف</th><th>نیازمند تلاش مجدد</th><th>سن قدیمی‌ترین مورد (ثانیه)</th></tr></thead>
+  <tbody>
+    {% for row in queues %}
+      <tr><td>{{ row.kind }}</td><td>{{ row.pending }}</td><td>{{ row.retrying }}</td><td>{{ row.age_seconds }}</td></tr>
+    {% empty %}
+      <tr><td colspan="4">صف خالی است.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+<h2>در انتظار تأیید دریافت</h2>
+<p>{{ overdue }} اعلان از مهلت گذشته است.</p>
+<ul>
+{% for notice in awaiting %}
+  <li>{{ notice.user }} · {{ notice.title }} · مهلت {{ notice.acknowledge_by|date:"Y/m/d H:i" }}</li>
+{% empty %}
+  <li>اعلان فوری در انتظار تأیید وجود ندارد.</li>
+{% endfor %}
+</ul>
+<h2>تأییدهای اخیر</h2>
+<ul>
+{% for notice in confirmed %}
+  <li>{{ notice.user }} · {{ notice.title }} · {{ notice.acknowledged_at|date:"Y/m/d H:i" }}</li>
+{% empty %}
+  <li>هنوز تأییدی ثبت نشده است.</li>
+{% endfor %}
+</ul>
+{% endblock %}

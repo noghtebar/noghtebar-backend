@@ -1,0 +1,21 @@
+<section
+  data-live-chat="{{ item.pk }}"
+  data-url="{% url 'shipments-messages' item.pk %}"
+>
+  <h4>گفت‌وگوی محموله</h4>
+  <div class="ops-form">
+    <label>مخاطب
+      <select data-chat-channel>
+        <option value="owner_operator">صاحب بار</option>
+        {% if item.driver_id %}<option value="driver_operator" selected>راننده</option>{% endif %}
+      </select>
+    </label>
+  </div>
+  <ol data-live-messages aria-label="پیام‌های محموله"></ol>
+  <form class="ops-form" data-send-chat>
+    {% csrf_token %}
+    <label>پیام <textarea name="body" required maxlength="1000"></textarea></label>
+    <button>ارسال پیام</button>
+  </form>
+  <p data-chat-status role="status"></p>
+</section>

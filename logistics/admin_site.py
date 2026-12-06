@@ -5,7 +5,9 @@ from django import forms
 from django.contrib import admin, messages
 from django.contrib.admin.forms import AdminAuthenticationForm
 from django.core.exceptions import PermissionDenied
-from django.db.models import Prefetch
+from django.db import transaction
+from django.db.models import Count, Min, Prefetch, Q
+from django.utils import timezone
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
@@ -19,12 +21,15 @@ from .models import (
     Incident,
     Invoice,
     Lead,
+    Notification,
+    RealtimeEvent,
     Offer,
     Shipment,
     Ticket,
     User,
 )
-from .services import TRANSITIONS
+from .realtime import notify_one
+from .services import TRANSITIONS, audit
 
 
 OPERATION_MODELS = {
@@ -35,7 +40,7 @@ OPERATION_MODELS = {
     "ticket": (Ticket, None),
 }
 OPERATION_ACTIONS = {
-    "shipment": {"transition", "assign"},
+    "shipment": {"transition", "assign", "replace"},
     "incident": {"resolve"},
     "invoice": {"payment"},
     "lead": {"activity"},
@@ -90,6 +95,23 @@ def review_payload(form):
     }
 
 
+class NotificationForm(forms.Form):
+    username = forms.CharField(label="نام کاربری گیرنده", max_length=150)
+    title = forms.CharField(label="عنوان", max_length=180)
+    body = forms.CharField(label="متن", max_length=500, required=False, widget=forms.Textarea)
+    priority = forms.ChoiceField(
+        label="اولویت", choices=Notification.Priority.choices, initial=Notification.Priority.OPERATIONAL,
+        required=False,
+        help_text="اعلان فوری، ۳۰ دقیقه مهلت برای تأیید دریافت دارد.",
+    )
+
+    def clean_username(self):
+        user = User.objects.filter(username=self.cleaned_data["username"], is_active=True).first()
+        if user is None:
+            raise forms.ValidationError("کاربر فعالی با این نام پیدا نشد.")
+        return user
+
+
 class AlamutAdminSite(admin.AdminSite):
     site_header = "مدیریت نقطه بار"
     index_title = "پیشخوان مدیریت"
@@ -99,6 +121,11 @@ class AlamutAdminSite(admin.AdminSite):
     def get_urls(self):
         return [
             path(
+                "send-notification/", self.admin_view(self.send_notification),
+                name="alamut_send_notification",
+            ),
+            path("delivery/", self.admin_view(self.delivery), name="alamut_delivery"),
+            path(
                 "operations/",
                 self.admin_view(self.operations),
                 name="alamut_operations",
@@ -107,6 +134,46 @@ class AlamutAdminSite(admin.AdminSite):
             path("driver-map/", self.admin_view(self.driver_map), name="alamut_driver_map"),
             path("driver-map/positions/", self.admin_view(self.driver_map_positions), name="alamut_driver_map_positions"),
         ] + super().get_urls()
+
+    def send_notification(self, request):
+        self.require_monitoring(request)
+        form = NotificationForm(request.POST if request.method == "POST" else None)
+        if request.method == "POST" and form.is_valid():
+            recipient = form.cleaned_data["username"]
+            with transaction.atomic():
+                notice = notify_one(
+                    user=recipient, title=form.cleaned_data["title"], body=form.cleaned_data["body"],
+                    priority=form.cleaned_data["priority"] or Notification.Priority.OPERATIONAL,
+                )
+                audit(request.user, "notification.send", notice, {"recipient_id": recipient.pk})
+            messages.success(request, "اعلان ثبت شد.")
+            return redirect("admin:alamut_send_notification")
+        request.current_app = self.name
+        return TemplateResponse(request, "admin/alamut_send_notification.html", {
+            **self.each_context(request), "title": "ارسال اعلان", "form": form,
+        })
+
+    def delivery(self, request):
+        self.require_monitoring(request)
+        now = timezone.now()
+        kinds = RealtimeEvent.objects.values("kind").annotate(
+            pending=Count("pk"), retrying=Count("pk", filter=Q(attempts__gt=0)),
+            oldest=Min("created_at"),
+        ).order_by("kind")
+        awaiting = Notification.objects.filter(
+            acknowledge_by__isnull=False, acknowledged_at__isnull=True,
+        )
+        urgent = Notification.objects.filter(acknowledge_by__isnull=False).select_related("user")
+        return TemplateResponse(request, "admin/alamut_delivery.html", {
+            **self.each_context(request),
+            "title": "وضعیت تحویل اعلان‌ها",
+            "queues": [{
+                **row, "age_seconds": max(0, int((now - row["oldest"]).total_seconds())),
+            } for row in kinds],
+            "overdue": awaiting.filter(acknowledge_by__lte=now).count(),
+            "awaiting": awaiting.order_by("acknowledge_by")[:50],
+            "confirmed": urgent.filter(acknowledged_at__isnull=False).order_by("-acknowledged_at")[:25],
+        })
 
     def driver_map(self, request):
         self.require_monitoring(request)
@@ -198,6 +265,7 @@ class AlamutAdminSite(admin.AdminSite):
                 endpoints = {
                     "transition": f"/api/shipments/{identifier}/transition/",
                     "assign": f"/api/shipments/{identifier}/assign/",
+                    "replace": f"/api/shipments/{identifier}/replace/",
                     "payment": f"/api/invoices/{identifier}/payments/",
                     "reply": f"/api/tickets/{identifier}/reply/",
                     "close": f"/api/tickets/{identifier}/close/",

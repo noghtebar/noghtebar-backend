@@ -95,6 +95,11 @@ class PublicArticleViewSet(viewsets.ReadOnlyModelViewSet):
             )
         return qs.order_by("-published_at", "-created_at")
 
+    @action(detail=False, methods=["get"], url_path="sitemap/entries")
+    def sitemap_entries(self, _request):
+        entries = self.get_queryset().order_by("pk").values("slug", "updated_at")
+        return Response(list(entries))
+
     @action(detail=False, methods=["get"])
     def categories(self, _request):
         names = (

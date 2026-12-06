@@ -4,6 +4,7 @@ from unittest.mock import patch
 from django.db import IntegrityError, OperationalError
 from django.test import TestCase, SimpleTestCase
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework.test import APIClient
 from logistics.models import User, Article, AuditLog
 from logistics.errors import exception_handler
@@ -38,6 +39,24 @@ class EditorialTests(TestCase):
         self.article.save()
         self.assertEqual(self.client.get("/api/articles/").data["count"], 0)
         self.assertEqual(self.client.get("/api/articles/test-guide/").status_code, 404)
+
+    def test_sitemap_entries_follow_publication_and_include_only_url_metadata(self):
+        path = "/api/articles/sitemap/entries/"
+        self.assertEqual(self.client.get(path).json(), [])
+        self.article.status = "published"
+        self.article.published_at = timezone.now() + timedelta(days=1)
+        self.article.save()
+        self.assertEqual(self.client.get(path).json(), [])
+
+        self.article.published_at = timezone.now()
+        self.article.save()
+        (entry,) = self.client.get(path).json()
+        self.assertEqual(set(entry), {"slug", "updated_at"})
+        self.assertEqual(entry["slug"], self.article.slug)
+        self.assertEqual(parse_datetime(entry["updated_at"]), self.article.updated_at)
+        self.article.status = "draft"
+        self.article.save()
+        self.assertEqual(self.client.get(path).json(), [])
 
     def test_publish_search_unpublish_and_audit(self):
         self.client.force_authenticate(self.operator)

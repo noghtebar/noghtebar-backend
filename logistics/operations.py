@@ -15,6 +15,7 @@ from rest_framework.response import Response
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from drf_spectacular.utils import extend_schema
 from drf_spectacular.types import OpenApiTypes
+from .realtime import notify_one
 from .models import *
 from .services import audit, notify
 from .permissions import RolePermission
@@ -395,7 +396,7 @@ def review_driver(request, driver_id):
     user.verified = outcome == "approved"
     user.save(update_fields=["verified"])
     audit(request.user, "driver.review", profile, {"status": outcome})
-    Notification.objects.create(
+    notify_one(
         user=user, title="پرونده رانندگی: " + profile.get_status_display()
     )
     return Response(profile_data(user))

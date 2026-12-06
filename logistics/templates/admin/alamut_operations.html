@@ -1,4 +1,6 @@
 {% extends "admin/base_site.html" %}
+{% load static %}
+{% block extrahead %}{{ block.super }}<script defer src="{% static 'logistics/operations_live.js' %}"></script>{% endblock %}
 {% block extrastyle %}{{ block.super }}<style>
 .ops-section{padding:16px;margin-bottom:20px;border:1px solid var(--hairline-color);border-radius:10px}.ops-row{padding:16px 0;border-top:1px solid var(--hairline-color)}.ops-form{display:flex;gap:10px;align-items:end;flex-wrap:wrap}.ops-form label{display:grid;gap:5px}.ops-form input,.ops-form select,.ops-form button{min-height:44px;max-width:100%;box-sizing:border-box}.ops-form button{padding:10px 18px}.ops-doc{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}@media(max-width:600px){.ops-form{display:grid;grid-template-columns:1fr}.ops-form>*{width:100%}}
 </style>{% endblock %}
@@ -40,8 +42,18 @@
   </select></label>
   <button>تخصیص</button>
 </form>
-{% endif %}</article>{% endfor %}</section>{% endif %}
+{% endif %}
+{% if selected %}
+{% if item.driver_id and item.status == 'assigned' or item.driver_id and item.status == 'loading' %}
+<form method="post" class="ops-form">
+  {% csrf_token %}<input type="hidden" name="record" value="{{ item.pk }}"><input type="hidden" name="action" value="replace">
+  <label>دلیل جایگزینی راننده <input name="reason" required minlength="3" maxlength="1000"></label>
+  <button>آزاد کردن تخصیص راننده</button>
+</form>
+{% endif %}
+{% include "admin/alamut_shipment_chat.html" %}{% else %}<p><a href="?section=shipment&amp;record={{ item.pk }}">گفت‌وگوی محموله</a></p>{% endif %}
+</article>{% endfor %}</section>{% endif %}
 {% if 'finance' in caps and not selected or section == 'invoice' %}<section class="ops-section"><h2>{% if selected %}صورتحساب{% else %}۵۰ صورتحساب اخیر{% endif %}</h2><p><a href="{% url 'admin:logistics_invoice_changelist' %}">همهٔ صورتحساب‌ها</a></p>{% for item in invoices %}<article class="ops-row"><h3>{{ item.shipment.code }} — {{ item.amount }} تومان — {{ item.get_status_display }}</h3>{% if item.status != "paid" %}<form method="post" class="ops-form">{% csrf_token %}<input type="hidden" name="action" value="payment"><input type="hidden" name="record" value="{{ item.id }}"><label>مبلغ پرداخت انجام‌شده <input type="number" name="amount" min="1" required></label><label>مرجع پرداخت <input name="reference" minlength="5" maxlength="100" required></label><button>ثبت پرداخت حسابداری</button></form>{% endif %}</article>{% endfor %}</section>{% endif %}
 {% if 'crm' in caps and not selected or section == 'lead' %}<section class="ops-section"><h2>{% if selected %}مشتری بالقوه{% else %}۵۰ سرنخ اخیر{% endif %}</h2><p><a href="{% url 'admin:logistics_lead_changelist' %}">همهٔ مشتریان بالقوه</a></p>{% for item in leads %}<article class="ops-row"><h3>{{ item.name }} — {{ item.phone }}</h3><p>{{ item.get_stage_display }}</p><form method="post" class="ops-form">{% csrf_token %}<input type="hidden" name="action" value="activity"><input type="hidden" name="record" value="{{ item.id }}"><label>نوع پیگیری <select name="kind"><option value="call">تماس</option><option value="note">یادداشت</option><option value="meeting">جلسه</option></select></label><label>متن <textarea name="body" required maxlength="2000"></textarea></label><button>ثبت پیگیری</button></form></article>{% endfor %}</section>{% endif %}
-{% if not selected or section == 'ticket' %}<section class="ops-section"><h2>{% if selected %}تیکت{% else %}۵۰ تیکت اخیر{% endif %}</h2><p><a href="{% url 'admin:logistics_ticket_changelist' %}">همهٔ تیکت‌ها</a></p>{% for item in tickets %}<article class="ops-row"><h3>{{ item.subject }} — {{ item.get_status_display }}</h3>{% for message in item.messages.all %}<p>{{ message.author }} — {{ message.body }}</p>{% endfor %}{% if item.status == 'open' %}<form method="post" class="ops-form">{% csrf_token %}<input type="hidden" name="record" value="{{ item.id }}"><input type="hidden" name="action" value="reply"><label>پاسخ <textarea name="body" required maxlength="4000"></textarea></label><button>ارسال پاسخ</button></form><form method="post">{% csrf_token %}<input type="hidden" name="record" value="{{ item.id }}"><input type="hidden" name="action" value="close"><button>بستن تیکت</button></form>{% endif %}</article>{% endfor %}</section>{% endif %}
+{% if not selected or section == 'ticket' %}<section class="ops-section"><h2>{% if selected %}تیکت{% else %}۵۰ تیکت اخیر{% endif %}</h2><p><a href="{% url 'admin:logistics_ticket_changelist' %}">همهٔ تیکت‌ها</a></p>{% for item in tickets %}<article class="ops-row" data-live-ticket="{{ item.pk }}" data-url="{% url 'tickets-detail' item.pk %}"{% if selected %} data-selected{% endif %}><h3>{{ item.subject }} — <span data-ticket-status>{{ item.get_status_display }}</span></h3>{% if not selected %}<p><a href="?section=ticket&amp;record={{ item.pk }}">گفت‌وگوی تیکت</a></p>{% endif %}<ol data-live-messages>{% for message in item.messages.all %}<li>{{ message.author }}: {{ message.body }}</li>{% endfor %}</ol>{% if item.status == 'open' %}<div data-ticket-actions><form method="post" class="ops-form">{% csrf_token %}<input type="hidden" name="record" value="{{ item.id }}"><input type="hidden" name="action" value="reply"><label>پاسخ <textarea name="body" required maxlength="4000"></textarea></label><button>ارسال پاسخ</button></form><form method="post">{% csrf_token %}<input type="hidden" name="record" value="{{ item.id }}"><input type="hidden" name="action" value="close"><button>بستن تیکت</button></form></div>{% endif %}</article>{% endfor %}</section>{% endif %}
 {% endblock %}

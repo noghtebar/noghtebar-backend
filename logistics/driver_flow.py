@@ -12,6 +12,7 @@ from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from .realtime import enqueue, notify_one, notify_many
 from .models import (
     DeliveryPhoto,
     DeliveryProof,
@@ -99,7 +100,7 @@ def notify_matching_drivers(shipment):
             )
         )
     if rows:
-        Notification.objects.bulk_create(rows)
+        notify_many(rows)
 
 
 def _active_exists(driver, except_id=None):
@@ -189,7 +190,7 @@ def issue_waybill(user, shipment_id):
     shipment.save(update_fields=update_fields)
     if shipment.driver_id:
         queue_sms(shipment.driver.phone, f"کد بارنامه {shipment.code}: {code}")
-        Notification.objects.create(
+        notify_one(
             user=shipment.driver,
             shipment=shipment,
             kind="info",
@@ -237,7 +238,7 @@ def save_waybill_photo(user, shipment_id, uploaded):
         shipment.save(update_fields=["waybill_photo", "updated_at"])
     event(shipment, user, "عکس بارنامه بارگذاری شد.")
     if shipment.driver_id:
-        Notification.objects.create(
+        notify_one(
             user=shipment.driver,
             shipment=shipment,
             title="عکس بارنامه آماده است",
@@ -261,7 +262,7 @@ def request_delivery_code(user, shipment_id):
     shipment.delivery_otp_verified_at = None
     shipment.save(update_fields=["delivery_otp", "delivery_otp_verified_at", "updated_at"])
     queue_sms(shipment.recipient_phone, f"کد تحویل بار {shipment.code}: {code}")
-    Notification.objects.create(
+    notify_one(
         user=shipment.owner,
         shipment=shipment,
         title="کد تحویل برای گیرنده ارسال شد",
@@ -311,13 +312,13 @@ def complete_delivery(user, shipment_id, code="", reason=""):
         proof.save(update_fields=["exception_reason"])
         note = "تحویل بدون کد، با دلیل: " + reason[:180]
         if shipment.inspector_id:
-            Notification.objects.create(
+            notify_one(
                 user_id=shipment.inspector_id,
                 shipment=shipment,
                 title="تحویل بدون کد ثبت شد",
                 body=reason[:180],
             )
-        Notification.objects.create(
+        notify_one(
             user=shipment.owner,
             shipment=shipment,
             title="تحویل بدون کد ثبت شد",
@@ -338,7 +339,15 @@ def _chat_allowed(user, shipment):
 def list_messages(user, shipment):
     if not _chat_allowed(user, shipment):
         raise PermissionDenied()
-    return shipment.messages.filter(channel="driver_operator").select_related("author")
+    return conversation_messages(shipment, "driver_operator")
+
+
+
+def conversation_messages(shipment, channel):
+    messages = shipment.messages.filter(channel=channel).select_related("author")
+    if channel == "driver_operator" and shipment.driver_chat_started_at:
+        messages = messages.filter(created_at__gte=shipment.driver_chat_started_at)
+    return messages
 
 
 @transaction.atomic
@@ -355,7 +364,7 @@ def post_message(user, shipment_id, body):
     target_id = shipment.driver_id if user.role == "operator" else None
     if user.role == "driver":
         operators = User.objects.filter(role="operator", is_active=True)[:5]
-        Notification.objects.bulk_create(
+        notify_many(
             [
                 Notification(
                     user=operator,
@@ -367,12 +376,13 @@ def post_message(user, shipment_id, body):
             ]
         )
     elif target_id:
-        Notification.objects.create(
+        notify_one(
             user_id=target_id,
             shipment=shipment,
             title=f"پیام اپراتور در {shipment.code}",
             body=body[:180],
         )
+    enqueue("shipment.messages.changed", resource_id=shipment.pk, channel="driver_operator")
     return message
 
 

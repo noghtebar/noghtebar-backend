@@ -6,6 +6,7 @@ root=/srv/noghtebar
 repository_id=1485502396
 registry=ghcr.io/noghtebar/noghtebar-backend
 services=(backend web driver owner inspector)
+delivery_workers=(realtime-worker push-worker)
 
 fail() {
     printf '%s\n' "$1" >&2
@@ -63,8 +64,15 @@ cleanup() {
     if [[ $activated == false && $(realpath -e -- "$root/current") != "$next" ]]; then
         if [[ $restart_started == true ]]; then
             echo 'Deployment failed. Reinstating the previous images.' >&2
+            for worker in "${added_workers[@]}"; do
+                if ! compose "$next" stop "$worker"; then
+                    echo "Rollback needs attention. Could not stop $worker in $next." >&2
+                    rm -rf -- "$work"
+                    exit 1
+                fi
+            done
             if ! compose "$previous" up -d --wait --wait-timeout 180 \
-                --no-build --pull never --no-deps "${restart_services[@]}" || ! probe; then
+                --no-build --pull never --no-deps "${rollback_services[@]}" || ! probe; then
                 echo "Rollback needs attention. Previous release: $previous. Attempted release: $next." >&2
                 rm -rf -- "$work"
                 exit 1
@@ -97,6 +105,11 @@ install -m 600 -- "$previous/compose.override.yaml" "$next/compose.override.yaml
         printf '  %s:\n    image: %s/%s@%s\n' "$service" "$registry" "$service" "${!service}"
     done
     printf '  mail-worker:\n    image: %s/backend@%s\n' "$registry" "$backend"
+    for worker in "${delivery_workers[@]}"; do
+        if grep -Fxq "  $worker:" "$next/compose.yaml"; then
+            printf '  %s:\n    image: %s/backend@%s\n' "$worker" "$registry" "$backend"
+        fi
+    done
 } > "$next/compose.images.yaml"
 printf '%s\n' "$release" > "$next/RELEASE_COMMIT"
 
@@ -124,8 +137,21 @@ if ! cmp -s -- "$work/previous-migrations" "$work/next-migrations"; then
 fi
 
 restart_services=("${services[@]}")
+rollback_services=("${services[@]}")
+added_workers=()
+for worker in "${delivery_workers[@]}"; do
+    if grep -Fxq "  $worker:" "$next/compose.yaml"; then
+        restart_services+=("$worker")
+        if grep -Fxq "  $worker:" "$previous/compose.yaml"; then
+            rollback_services+=("$worker")
+        else
+            added_workers+=("$worker")
+        fi
+    fi
+done
 if ! cmp -s -- "$previous/infra/admin.nginx.conf" "$next/infra/admin.nginx.conf"; then
     restart_services+=(admin)
+    rollback_services+=(admin)
 fi
 restart_started=true
 compose "$next" up -d --wait --wait-timeout 180 --no-build --pull never --no-deps "${restart_services[@]}"

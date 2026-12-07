@@ -40,6 +40,7 @@ from .inspector_flow import (
 from .driver_flow import (
     conversation_messages,
     PUBLIC_PHONE_ROLES,
+    PHONE_CODE_LIFETIME,
     accept_shipment,
     available_market_shipments,
     add_delivery_photo,
@@ -1465,13 +1466,16 @@ class OtpRequestView(APIView):
     throttle_classes = [LoginThrottle]
     default_role = None
 
-    @extend_schema(request=OpenApiTypes.OBJECT, responses=DetailResponse, auth=[])
+    @extend_schema(request=OpenApiTypes.OBJECT, responses=PhoneCodeResponse, auth=[])
     def post(self, request):
-        code = request_phone_code(request.data.get("phone"), phone_role(request, self.default_role))
-        if local_login_codes_enabled():
-            return Response({"detail": "کد ورود شمارهٔ مجاز در ترمینال بک‌اند نمایش داده می‌شود."})
-        payload = {"detail": "کد تأیید برای شماره مجاز پیامک می‌شود."}
-        if settings.DEMO_ENABLED and code:
+        code, expires_in = request_phone_code(
+            request.data.get("phone"), phone_role(request, self.default_role)
+        ) or (None, PHONE_CODE_LIFETIME)
+        payload = {
+            "detail": "کد تأیید برای شماره مجاز صادر می‌شود.",
+            "expires_in": expires_in,
+        }
+        if code:
             payload["demo_code"] = code
         return Response(payload)
 

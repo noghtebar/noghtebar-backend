@@ -1570,6 +1570,13 @@ class PhoneLoginCode(models.Model):
         ordering = ["-created_at"]
 
 
+class PhoneLoginLimit(models.Model):
+    phone = models.CharField(max_length=11, unique=True)
+    failed_attempts = models.PositiveSmallIntegerField(default=0)
+    lock_level = models.PositiveSmallIntegerField(default=0)
+    locked_until = models.DateTimeField(null=True, blank=True)
+
+
 class SmsOutbox(models.Model):
     phone = models.CharField(max_length=20, verbose_name="گیرنده")
     body = models.CharField(max_length=500, verbose_name="متن")

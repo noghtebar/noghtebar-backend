@@ -5,7 +5,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import override_settings
 from PIL import Image
 
-from logistics.models import Inspection, Shipment, SmsOutbox, User
+from logistics.models import Inspection, Shipment, User
 from logistics.tests.test_api import FreightTests
 
 
@@ -17,7 +17,7 @@ def png():
 
 @override_settings(MEDIA_ROOT=tempfile.gettempdir() + "/alamut-inspector-flow")
 class InspectorAndCrossPanelTests(FreightTests):
-    @override_settings(DEMO_ENABLED=True, SMS_USERNAME="", SMS_PASSWORD="")
+    @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=False, DEMO_ENABLED=True, SMS_USERNAME="", SMS_PASSWORD="")
     def test_define_inspector_otp_and_photo_keeps_checklist(self):
         self.as_role("operator")
         created = self.post(
@@ -36,7 +36,7 @@ class InspectorAndCrossPanelTests(FreightTests):
         self.client.force_authenticate(user=None)
         asked = self.client.post("/api/auth/otp/request/", {"phone": "09125550001"}, format="json")
         self.assertEqual(asked.status_code, 200, asked.data)
-        code = SmsOutbox.objects.filter(phone="09125550001").latest("id").body.rsplit(":", 1)[-1].strip()
+        code = asked.data["demo_code"]
         verified = self.client.post(
             "/api/auth/otp/verify/",
             {"phone": "09125550001", "code": code, "role": "inspector"},

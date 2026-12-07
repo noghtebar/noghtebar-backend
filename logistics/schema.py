@@ -56,6 +56,11 @@ class DetailResponse(serializers.Serializer):
     detail = serializers.CharField()
 
 
+class PhoneCodeResponse(DetailResponse):
+    expires_in = serializers.IntegerField()
+    demo_code = serializers.CharField(required=False)
+
+
 class CsrfResponse(serializers.Serializer):
     csrfToken = serializers.CharField()
     demo_enabled = serializers.BooleanField()

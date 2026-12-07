@@ -887,7 +887,7 @@ class FreightTests(TestCase):
         self.assertEqual(b"".join(preview.streaming_content), png)
         preview.close()
 
-    @override_settings(DEMO_ENABLED=True)
+    @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=False, DEMO_ENABLED=True)
     def test_owner_otp_login(self):
         self.client.force_authenticate(user=None)
         started = self.client.post(
@@ -901,6 +901,21 @@ class FreightTests(TestCase):
         )
         self.assertEqual(confirmed.status_code, 200, confirmed.data)
         self.assertEqual(confirmed.data["username"], "owner")
+
+    @override_settings(DEBUG=False)
+    @patch("logistics.sms.send_pattern_sms", return_value={"sent": True})
+    def test_first_time_owner_can_sign_in_with_legacy_routes(self, send):
+        phone = "09120000979"
+        started = self.client.post("/api/auth/otp/", {"phone": phone}, format="json")
+        self.assertEqual(started.status_code, 200)
+        self.assertNotIn("demo_code", started.data)
+        send.assert_called_once()
+        number, code = send.call_args.args
+        self.assertEqual(number, phone)
+        self.assertFalse(User.objects.filter(phone=phone).exists())
+        response = self.client.post("/api/auth/otp/confirm/", {"phone": phone, "code": code}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["role"], "owner")
 
 
 @override_settings(DEMO_ENABLED=False)
@@ -980,7 +995,7 @@ class AuthTests(TestCase):
         self.assertEqual(self.login(password="bad").status_code, 429)
 
 
-@override_settings(DEMO_ENABLED=True, MULTI_APP=False, SMS_USERNAME="", SMS_PASSWORD="")
+@override_settings(DEBUG=True, LOCAL_LOGIN_CODES=False, DEMO_ENABLED=True, MULTI_APP=False, SMS_USERNAME="", SMS_PASSWORD="")
 class PhoneEntryTests(TestCase):
     def setUp(self):
         cache.clear()
@@ -1039,7 +1054,7 @@ class PhoneEntryTests(TestCase):
                     self.assertEqual(logout.status_code, 200)
                     self.assertEqual(self.client.get("/api/auth/me/").status_code, 403)
 
-    @override_settings(DEMO_ENABLED=False)
+    @override_settings(DEBUG=False, DEMO_ENABLED=True)
     @patch("logistics.sms.send_pattern_sms", return_value={"sent": True})
     def test_new_phone_is_sent_a_code_without_exposing_it(self, send):
         phone = "09120000985"
@@ -1054,7 +1069,7 @@ class PhoneEntryTests(TestCase):
 
     @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=True)
     @patch("logistics.sms.send_pattern_sms")
-    def test_local_phone_entry_delivers_codes_only_to_the_console(self, send):
+    def test_local_phone_entry_displays_the_development_code(self, send):
         for index, role in enumerate(("owner", "driver", "inspector", "operator")):
             with self.subTest(role=role):
                 cache.clear()
@@ -1062,15 +1077,11 @@ class PhoneEntryTests(TestCase):
                 if role in ("inspector", "operator"):
                     User.objects.create_user(username=role, role=role, phone=phone)
                 self.assertTrue(self.client.get("/api/auth/csrf/").data["local_login_codes"])
-                with self.assertLogs("logistics.driver_flow", level="INFO") as logs:
-                    started = self.otp("request", phone, role)
+                started = self.otp("request", phone, role)
                 self.assertEqual(started.status_code, 200, started.data)
-                self.assertNotIn("demo_code", started.data)
-                self.assertEqual(len(logs.output), 1)
-                console_line = logs.output[0]
-                self.assertIn(f"[LOCAL OTP] panel={role} phone=***{phone[-4:]} code=", console_line)
-                self.assertNotIn(phone, console_line)
-                code = console_line.rsplit("=", 1)[-1]
+                self.assertEqual(started.data["expires_in"], 120)
+                code = started.data["demo_code"]
+                self.assertEqual(code, "1234")
                 result = self.otp("verify", phone, role, code=code)
                 self.assertEqual(result.status_code, 200, result.data)
                 self.assertEqual(result.data["role"], role)
@@ -1094,16 +1105,35 @@ class PhoneEntryTests(TestCase):
         totp = pyotp.TOTP(pyotp.random_base32())
         AccountSecurity.objects.create(user=user, enabled=True, secret=encrypt(totp.secret))
 
-        with self.assertLogs("logistics.driver_flow", level="INFO") as logs:
-            self.otp("request", phone, "operator")
-        code = logs.output[0].rsplit("=", 1)[-1]
+        code = self.otp("request", phone, "operator").data["demo_code"]
         self.assertEqual(self.otp("verify", phone, "operator", code=code).status_code, 400)
 
-        with self.assertLogs("logistics.driver_flow", level="INFO") as logs:
-            self.otp("request", phone, "operator")
-        code = logs.output[0].rsplit("=", 1)[-1]
+        code = self.otp("request", phone, "operator").data["demo_code"]
         response = self.otp("verify", phone, "operator", code=code, mfa=totp.now())
         self.assertEqual(response.status_code, 200, response.data)
+
+    @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=True)
+    def test_lockout_survives_resend_and_escalates(self):
+        phone = "09120000976"
+        self.otp("request", phone, "owner")
+        for _ in range(3):
+            self.assertEqual(self.otp("verify", phone, "owner", code="0000").status_code, 400)
+
+        now = timezone.now()
+        PhoneLoginCode.objects.filter(phone=phone).update(expires_at=now)
+        self.assertEqual(self.otp("verify", phone, "owner", code="1234").data["code"], "otp_expired")
+        self.assertEqual(self.otp("request", phone, "owner").data["expires_in"], 120)
+        self.otp("verify", phone, "owner", code="0000")
+        locked = self.otp("verify", phone, "owner", code="0000")
+        self.assertEqual((locked.status_code, locked.data["code"], locked["Retry-After"]), (429, "otp_locked", "900"))
+        cache.clear()
+        self.assertEqual(self.otp("request", phone, "owner").status_code, 429)
+        self.assertEqual(self.otp("verify", phone, "owner", code="1234").status_code, 429)
+        PhoneLoginLimit.objects.filter(phone=phone).update(locked_until=now)
+        self.otp("request", phone, "owner")
+        for _ in range(5):
+            locked = self.otp("verify", phone, "owner", code="0000")
+        self.assertEqual((locked.status_code, locked.data["code"], locked["Retry-After"]), (429, "otp_locked", "1800"))
 
     def test_phone_challenge_cannot_create_account_in_another_role(self):
         phone = "09120000983"

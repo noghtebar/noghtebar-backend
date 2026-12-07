@@ -168,7 +168,7 @@ class DriverFlowTests(TestCase):
         self.assertEqual(done.data["status"], "delivered")
         self.assertEqual(done.data["pod"]["photo_count"], 3)
 
-    @override_settings(DEMO_ENABLED=True, SMS_USERNAME="", SMS_PASSWORD="")
+    @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=False, DEMO_ENABLED=True, SMS_USERNAME="", SMS_PASSWORD="")
     def test_nearby_and_phone_login(self):
         self.shipment(status="approved", origin="تهران", destination="مشهد", vehicle_type="trailer")
         self.as_role("driver")
@@ -179,7 +179,7 @@ class DriverFlowTests(TestCase):
         self.client.force_authenticate(user=None)
         asked = self.client.post("/api/auth/otp/request/", {"phone": "09120000001"}, format="json")
         self.assertEqual(asked.status_code, 200, asked.data)
-        code = SmsOutbox.objects.filter(phone="09120000001").latest("id").body.rsplit(":", 1)[-1].strip()
+        code = asked.data["demo_code"]
         verified = self.client.post(
             "/api/auth/otp/verify/",
             {"phone": "09120000001", "code": code, "remember": True, "role": "driver"},

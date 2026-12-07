@@ -1,3 +1,4 @@
+from django import forms
 from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -277,9 +278,36 @@ class AlamutUserAdmin(UserAdmin):
     list_filter = ["role", "verified", "is_active"]
 
 
+class VehicleAdminForm(forms.ModelForm):
+    class Meta:
+        model = Vehicle
+        fields = "__all__"
+
+    def clean_specs(self):
+        specs = self.cleaned_data["specs"]
+        return {} if specs is None else specs
+
+
+@admin.register(Vehicle)
+class VehicleAdmin(CapabilityAdmin):
+    capability = "dispatch"
+    form = VehicleAdminForm
+    list_per_page = 50
+
+    def has_change_permission(self, request, obj=None):
+        return self.allowed(request)
+
+    def get_readonly_fields(self, request, obj=None):
+        return self.readonly_fields
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        if form.changed_data:
+            audit(request.user, "vehicle.update", obj, {"fields": form.changed_data})
+
+
 for capability, models in {
     "dispatch": [
-        Vehicle,
         Shipment,
         Offer,
         ShipmentEvent,

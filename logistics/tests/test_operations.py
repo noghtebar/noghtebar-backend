@@ -12,6 +12,96 @@ from rest_framework.test import APIClient
 from logistics.models import *
 
 
+class VehicleAdminTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.operator = User.objects.create_user(
+            username="dispatch", role=User.Role.OPERATOR, phone="09120000011",
+            is_staff=True, capabilities=["dispatch"],
+        )
+        cls.driver = User.objects.create_user(
+            username="driver", role=User.Role.DRIVER, phone="09120000012",
+        )
+        cls.replacement = User.objects.create_user(
+            username="replacement", role=User.Role.DRIVER, phone="09120000013",
+        )
+        cls.vehicle = Vehicle.objects.create(
+            driver=cls.driver, kind="truck", plate="17", capacity=20,
+            license_number="7654321",
+        )
+
+    def setUp(self):
+        self.client.force_login(self.operator)
+        self.url = reverse("admin:logistics_vehicle_change", args=[self.vehicle.pk])
+        self.fields = {
+            "driver": self.replacement.pk,
+            "kind": "trailer",
+            "plate": "12ب34567",
+            "capacity": "24.50",
+            "license_number": "1234567",
+            "tractor_type": "کشنده نمونه",
+            "trailer_type": "گاری نمونه",
+            "smart_card_number": "0012345",
+            "specs": '{"length": 6}',
+        }
+
+    def test_dispatch_admin_can_edit_and_save_vehicle_details(self):
+        page = self.client.get(self.url)
+        self.assertContains(page, 'name="_save"')
+        for field in [*self.fields, "available"]:
+            self.assertContains(page, f'name="{field}"')
+
+        result = self.client.post(self.url, self.fields)
+        self.assertRedirects(result, reverse("admin:logistics_vehicle_changelist"))
+        self.vehicle.refresh_from_db()
+        self.assertEqual(self.vehicle.driver, self.replacement)
+        self.assertEqual(str(self.vehicle.capacity), self.fields["capacity"])
+        self.assertEqual(self.vehicle.specs, {"length": 6})
+        self.assertFalse(self.vehicle.available)
+        for field in (
+            "kind", "plate", "license_number", "tractor_type", "trailer_type", "smart_card_number",
+        ):
+            self.assertEqual(getattr(self.vehicle, field), self.fields[field])
+        self.assertTrue(AuditLog.objects.filter(
+            actor=self.operator, action="vehicle.update", object_id=str(self.vehicle.pk),
+        ).exists())
+
+    def test_vehicle_form_can_clear_room_specs(self):
+        self.vehicle.specs = {"length": 6}
+        self.vehicle.save(update_fields=["specs"])
+
+        result = self.client.post(self.url, {**self.fields, "specs": ""})
+
+        self.assertRedirects(result, reverse("admin:logistics_vehicle_changelist"))
+        self.vehicle.refresh_from_db()
+        self.assertEqual(self.vehicle.specs, {})
+
+    def test_admin_without_dispatch_cannot_view_or_save_vehicle_details(self):
+        self.operator.capabilities = ["finance"]
+        self.operator.save(update_fields=["capabilities"])
+
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.assertEqual(self.client.post(self.url, self.fields).status_code, 403)
+        self.vehicle.refresh_from_db()
+        self.assertEqual(self.vehicle.driver, self.driver)
+        self.assertEqual(self.vehicle.plate, "17")
+
+    def test_vehicle_form_rejects_invalid_driver_and_vehicle_fields(self):
+        result = self.client.post(self.url, {
+            **self.fields,
+            "driver": self.operator.pk,
+            "capacity": "0",
+            "smart_card_number": "12",
+        })
+
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(set(result.context["adminform"].form.errors), {
+            "driver", "capacity", "smart_card_number",
+        })
+        self.vehicle.refresh_from_db()
+        self.assertEqual(self.vehicle.plate, "17")
+
+
 class OperationsTests(TestCase):
     def test_admin_record_actions_are_available_beyond_the_recent_operations_list(self):
         self.operator.is_staff = True

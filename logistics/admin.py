@@ -1,6 +1,5 @@
 from django import forms
 from django.contrib import admin, messages
-from django.contrib.auth.admin import UserAdmin
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.shortcuts import redirect
 from django.template.response import TemplateResponse
@@ -11,6 +10,7 @@ from .admin_site import OPERATION_MODELS, call_api, operation_url, review_payloa
 from rest_framework.exceptions import ValidationError as ReviewValidationError
 from .operations import required_credentials, driver_position, review_single_credential
 from .services import audit
+from .user_admin import AlamutUserAdmin
 from .models import *
 
 
@@ -226,56 +226,7 @@ class ShipmentDocumentAdmin(CapabilityAdmin):
         )
 
 
-@admin.register(User)
-class AlamutUserAdmin(UserAdmin):
-    def has_module_permission(self, request):
-        return request.user.is_superuser
-
-    def has_view_permission(self, request, obj=None):
-        return request.user.is_superuser
-
-    def has_add_permission(self, request):
-        return request.user.is_superuser
-
-    def has_change_permission(self, request, obj=None):
-        return request.user.is_superuser
-
-    def has_delete_permission(self, request, obj=None):
-        return False
-
-    add_fieldsets = UserAdmin.add_fieldsets + (
-        (
-            "مشخصات همکاری",
-            {
-                "fields": (
-                    "phone",
-                    "first_name",
-                    "last_name",
-                    "role",
-                    "company",
-                    "verified",
-                )
-            },
-        ),
-    )
-    fieldsets = UserAdmin.fieldsets + (
-        (
-            "نقطه بار",
-            {
-                "fields": (
-                    "role",
-                    "phone",
-                    "company",
-                    "national_id",
-                    "postal_code",
-                    "verified",
-                    "capabilities",
-                )
-            },
-        ),
-    )
-    list_display = ["username", "phone", "role", "verified", "is_active"]
-    list_filter = ["role", "verified", "is_active"]
+admin.site.register(User, AlamutUserAdmin)
 
 
 class VehicleAdminForm(forms.ModelForm):

@@ -1634,12 +1634,13 @@ def inspectors(request):
     if request.user.role != "operator":
         raise PermissionDenied()
     if request.method == "GET":
-        rows = InspectorAccount.objects.select_related("user").order_by("user__first_name")
-        known = {row.user_id for row in rows}
-        extra = []
-        for person in User.objects.filter(role="inspector").exclude(id__in=known):
-            extra.append(InspectorAccount.objects.create(user=person))
-        return Response([inspector_public(row) for row in list(rows) + extra])
+        rows = InspectorAccount.objects.filter(user__role=User.Role.INSPECTOR)
+        for person in User.objects.filter(role=User.Role.INSPECTOR, inspector_account__isnull=True):
+            InspectorAccount.objects.get_or_create(user=person)
+        return Response([
+            inspector_public(row)
+            for row in rows.select_related("user").order_by("user__first_name", "pk")
+        ])
     account = create_inspector(
         request.user,
         request.data.get("full_name"),

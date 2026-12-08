@@ -1,6 +1,7 @@
 {% extends "admin/index.html" %}
 {% block content %}
 <nav class="alamut-shortcuts" aria-label="دسترسی سریع">
+    {% if user.is_superuser or user.role == 'operator' and perms.logistics.view_user %}<a class="alamut-card" href="{% url 'admin:logistics_user_changelist' %}"><strong>مدیریت کاربران</strong><span>جست‌وجو و پروندهٔ حساب‌ها</span></a>{% endif %}
     {% if user.role == 'operator' %}<a class="alamut-card" href="{% url 'admin:alamut_operations' %}"><strong>عملیات حمل</strong><span>بارها، پرداخت‌ها و پیگیری‌ها</span></a>{% endif %}
     {% if user.is_superuser or 'verification' in user.capabilities %}<a class="alamut-card" href="{% url 'admin:logistics_driverprofile_changelist' %}?status__exact=submitted"><strong>پرونده‌های در انتظار بررسی</strong><span>مشخصات و مدارک رانندگان</span></a>{% endif %}
     {% if user.is_superuser or 'verification' in user.capabilities %}<a class="alamut-card" href="{% url 'admin:logistics_owneridentity_changelist' %}?status__exact=pending"><strong>احراز هویت صاحب بار</strong><span>بررسی مدارک در انتظار تأیید</span></a>{% endif %}

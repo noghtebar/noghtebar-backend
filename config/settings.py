@@ -194,10 +194,13 @@ LOCAL_LOGIN_CODES = os.getenv("LOCAL_LOGIN_CODES", "1") == "1"
 SMS_IR_API_KEY = os.getenv("SMS_IR_API_KEY", "").strip()
 SMS_IR_TEMPLATE_ID = os.getenv("SMS_IR_TEMPLATE_ID", "").strip()
 SMS_IR_CODE_PARAMETER = os.getenv("SMS_IR_CODE_PARAMETER", "Code").strip()
+SMS_IR_REJECTION_TEMPLATE_ID = os.getenv("SMS_IR_REJECTION_TEMPLATE_ID", "").strip()
+SMS_IR_REJECTION_PARAMETER = os.getenv("SMS_IR_REJECTION_PARAMETER", "Document").strip()
 SMS_USERNAME = os.getenv("SMS_USERNAME", "")
 SMS_PASSWORD = os.getenv("SMS_PASSWORD", "")
 # 577506 is the live metaTest pattern. Replace when Alamut's pattern is active.
 SMS_BODY_ID = os.getenv("SMS_BODY_ID", "577506")
+SMS_REJECTION_BODY_ID = os.getenv("SMS_REJECTION_BODY_ID", "").strip()
 EMAIL_BACKEND = "logistics.mailbackend.OutboxBackend"
 EMAIL_FILE_PATH = BASE_DIR.parent / "runtime" / "mail"
 PASSWORD_RESET_TIMEOUT = 1800

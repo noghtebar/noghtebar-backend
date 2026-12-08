@@ -1,6 +1,7 @@
 from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db.models import DateField, DateTimeField
 from django.shortcuts import redirect
 from django.template.response import TemplateResponse
 from django.urls import reverse
@@ -13,8 +14,32 @@ from .services import audit
 from .models import *
 
 
+def jalali_column(field):
+    @admin.display(description=field.verbose_name, ordering=field.name)
+    def display(obj):
+        value = getattr(obj, field.name)
+        if value is None:
+            return None
+        if isinstance(field, DateTimeField) and timezone.is_aware(value):
+            value = timezone.localtime(value)
+        return format_html('<time data-jalali datetime="{}">{}</time>', value.isoformat(), value)
+
+    display.__name__ = field.name
+    return display
+
+
 class CapabilityAdmin(admin.ModelAdmin):
     capability = None
+
+    def get_list_display(self, request):
+        date_fields = {
+            field.name: field for field in self.model._meta.fields if isinstance(field, DateField)
+        }
+        return [
+            jalali_column(date_fields[column])
+            if isinstance(column, str) and column in date_fields else column
+            for column in super().get_list_display(request)
+        ]
 
     def allowed(self, request):
         return request.user.is_superuser or (

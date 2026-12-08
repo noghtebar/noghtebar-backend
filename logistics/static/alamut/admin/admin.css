@@ -50,7 +50,7 @@ html[data-theme="light"] {
 
 html[data-theme="dark"] {
     --body-fg: #e4eee9;
-    --body-bg: #111e1b;
+    --body-bg: #101919;
     --body-quiet-color: #a8c0b7;
     --body-loud-color: #f2fbf6;
     --link-fg: #89daca;
@@ -64,7 +64,11 @@ html[data-theme="dark"] {
     --selected-row: #29443b;
     --border-color: #476258;
     --hairline-color: #344e44;
-    --alamut-card: #192a25;
+    --alamut-card: #192726;
+    --message-success-bg: #1c3a2f;
+    --message-warning-bg: #3a3020;
+    --message-error-bg: #402728;
+    --error-fg: #ffc0bb;
     --alamut-focus: #89daca;
     --alamut-okay: #96dbaf;
     --alamut-wait: #f8cb87;
@@ -126,6 +130,14 @@ div.breadcrumbs, nav.breadcrumbs { font-size: .875rem; line-height: 1.8; }
 .alamut-map-card { padding: clamp(10px, 2vw, 20px); max-width: 1120px; margin: 12px 0; }
 .alamut-map-canvas { height: clamp(280px, 52vh, 520px); border: 1px solid var(--hairline-color); border-radius: 9px; }
 .alamut-map-canvas a { color: #164e48; }
+html[data-theme="dark"] .alamut-map-canvas { background: var(--body-bg); }
+html[data-theme="dark"] .alamut-map-canvas .leaflet-tile-pane { filter: brightness(.7) saturate(.75); }
+html[data-theme="dark"] .alamut-map-canvas :is(.leaflet-bar a, .leaflet-control-attribution) {
+    background: var(--alamut-card);
+    color: var(--body-fg);
+    border-color: var(--border-color);
+}
+html[data-theme="dark"] .alamut-map-canvas .leaflet-control-attribution a { color: var(--link-fg); }
 .alamut-map-message:empty { display: none; }
 .alamut-map-positions { padding-inline-start: 0; }
 .alamut-map-positions li { list-style: none; padding: 8px 0; }

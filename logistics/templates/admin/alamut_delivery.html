@@ -15,7 +15,7 @@
 <p>{{ overdue }} اعلان از مهلت گذشته است.</p>
 <ul>
 {% for notice in awaiting %}
-  <li>{{ notice.user }} · {{ notice.title }} · مهلت {{ notice.acknowledge_by|date:"Y/m/d H:i" }}</li>
+  <li>{{ notice.user }} · {{ notice.title }} · مهلت <time data-jalali datetime="{{ notice.acknowledge_by|date:'c' }}">{{ notice.acknowledge_by|date:"Y/m/d H:i" }}</time></li>
 {% empty %}
   <li>اعلان فوری در انتظار تأیید وجود ندارد.</li>
 {% endfor %}
@@ -23,7 +23,7 @@
 <h2>تأییدهای اخیر</h2>
 <ul>
 {% for notice in confirmed %}
-  <li>{{ notice.user }} · {{ notice.title }} · {{ notice.acknowledged_at|date:"Y/m/d H:i" }}</li>
+  <li>{{ notice.user }} · {{ notice.title }} · <time data-jalali datetime="{{ notice.acknowledged_at|date:'c' }}">{{ notice.acknowledged_at|date:"Y/m/d H:i" }}</time></li>
 {% empty %}
   <li>هنوز تأییدی ثبت نشده است.</li>
 {% endfor %}

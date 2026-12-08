@@ -1,4 +1,4 @@
-(() => {
+window.addEventListener("DOMContentLoaded", () => {
     const root = document.querySelector("[data-driver-map]");
     if (!root) return;
     const canvas = root.querySelector(".alamut-map-canvas");
@@ -39,7 +39,7 @@
             const coords = document.createElement("bdi");
             coords.textContent = location.join(", ");
             item.append(title, " · " + point.origin + " ← " + point.destination,
-                " · " + date.format(new Date(point.observed_at)),
+                " · " + (window.alamutFormatJalali?.(point.observed_at) || date.format(new Date(point.observed_at))),
                 " · دقت " + digits.format(point.accuracy) + " متر",
                 point.stale ? " · موقعیت قدیمی · " : " · به‌روز · ", coords);
             list.append(item);
@@ -97,4 +97,4 @@
         }
         window.setTimeout(refresh, 30000);
     }
-})();
+});

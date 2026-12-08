@@ -15,7 +15,7 @@ from rest_framework.response import Response
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from drf_spectacular.utils import extend_schema
 from drf_spectacular.types import OpenApiTypes
-from .realtime import notify_one
+from .realtime import notify_document_rejection, notify_one
 from .models import *
 from .services import audit, notify
 from .permissions import RolePermission
@@ -433,8 +433,14 @@ def apply_credential_review(credential, outcome, note):
 def review_single_credential(reviewer, credential, outcome, note, submission):
     profile = reviewable_profile(credential.driver_id, submission)
     current = get_object_or_404(DriverCredential, pk=credential.pk, driver=profile.user)
+    newly_rejected = outcome == "rejected" and current.status != "rejected"
     apply_credential_review(current, outcome, note.strip())
     audit(reviewer, "credential.review", current, {"status": outcome})
+    if newly_rejected:
+        notify_document_rejection(
+            profile.user, title=f"مدرک «{current.get_kind_display()}» رد شد",
+            reason=current.note,
+        )
 
 
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
@@ -454,6 +460,8 @@ def review_driver(request, driver_id):
     docs = request.data.get("documents", [])
     if not isinstance(docs, list):
         raise ValidationError("لیست بررسی مدارک نامعتبر است.")
+    original_statuses = {}
+    reviewed_documents = {}
     for item in docs:
         if not isinstance(item, dict) or item.get("status") not in [
             "approved",
@@ -462,7 +470,9 @@ def review_driver(request, driver_id):
             raise ValidationError("نتیجه مدرک نامعتبر است.")
         doc_id = serializers.IntegerField(min_value=1).run_validation(item.get("id"))
         doc = get_object_or_404(DriverCredential, driver=user, pk=doc_id)
+        original_statuses.setdefault(doc_id, doc.status)
         apply_credential_review(doc, item["status"], str(item.get("note", "")).strip())
+        reviewed_documents[doc_id] = doc
     if outcome == "approved":
         accepted = set(
             user.credentials.filter(status="approved").values_list("kind", flat=True)
@@ -484,10 +494,23 @@ def review_driver(request, driver_id):
     user.verified = outcome == "approved"
     user.save(update_fields=["verified"])
     audit(request.user, "driver.review", profile, {"status": outcome})
-    notify_one(
-        user=user, kind="document", title="پرونده رانندگی: " + profile.get_status_display(),
-        body="مدارک شما تأیید شد و می‌توانید بار قبول کنید." if outcome == "approved" else profile.review_note[:500],
-    )
+    rejected_documents = [
+        f"{doc.get_kind_display()} — {doc.note[:100]}"
+        for doc in reviewed_documents.values()
+        if doc.status == "rejected" and original_statuses[doc.pk] != "rejected"
+    ]
+    if outcome == "approved":
+        notify_one(
+            user=user, kind="document", title="پرونده رانندگی: " + profile.get_status_display(),
+            body="مدارک الزامی شما تأیید شد و می‌توانید بار قبول کنید.",
+        )
+    if outcome == "rejected" or rejected_documents:
+        if outcome == "rejected":
+            title = "پرونده رانندگی نیاز به اصلاح دارد"
+            rejected_documents.insert(0, profile.review_note[:180])
+        else:
+            title = "مدرک رانندگی نیاز به اصلاح دارد"
+        notify_document_rejection(user, title=title, reason="\n".join(rejected_documents))
     return Response(profile_data(user))
 
 

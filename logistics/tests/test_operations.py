@@ -160,6 +160,13 @@ class OperationsTests(TestCase):
         self.assertEqual(profile.reviewed_by, reviewer)
         self.assertEqual(profile.review_note, payload["note"])
         self.assertEqual(document.note, payload[f"reason_{document.pk}"])
+        notice = Notification.objects.get(user=self.driver, kind="document")
+        self.assertIn(document.get_kind_display(), notice.body)
+        self.assertIn(payload["note"], notice.body)
+        self.assertIn("پرونده و مدارک من", notice.body)
+        self.assertTrue(RealtimeEvent.objects.filter(
+            user_id=self.driver.pk, kind="sms.document_rejected", resource_id=notice.pk,
+        ).exists())
 
     def test_admin_review_requires_verification_capability(self):
         self.operator.capabilities = ["dispatch"]
@@ -187,6 +194,13 @@ class OperationsTests(TestCase):
         document.refresh_from_db()
         self.assertEqual(document.status, "rejected")
         self.assertEqual(document.note, "تصویر واضح نیست.")
+        client.post(address, {**form, "status": "rejected", "note": "تصویر همچنان واضح نیست."})
+        notice = Notification.objects.get(user=self.driver, kind="document")
+        self.assertIn(document.get_kind_display(), notice.title)
+        self.assertIn("تصویر واضح نیست.", notice.body)
+        self.assertEqual(RealtimeEvent.objects.filter(
+            user_id=self.driver.pk, kind="sms.document_rejected", resource_id=notice.pk,
+        ).count(), 1)
         result = client.post(address, {**form, "status": "approved"}, follow=True)
         self.assertContains(result, "تأیید شده")
         document.refresh_from_db()

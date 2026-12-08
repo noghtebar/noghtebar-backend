@@ -763,6 +763,34 @@ class FreightTests(TestCase):
         self.assertEqual(me.data["national_id"], "1000000001")
 
     @override_settings(MEDIA_ROOT=tempfile.gettempdir() + "/alamut-tests-media")
+    def test_owner_sees_document_rejection_and_sms_is_queued_once(self):
+        owner = self.users["owner"]
+        identity = OwnerIdentity.objects.get(user=owner)
+        identity.status = "pending"
+        identity.save(update_fields=["status"])
+        OwnerKycFile.objects.bulk_create([
+            OwnerKycFile(identity=identity, slot=slot, file=f"test/{slot}.png")
+            for slot in ("document", "selfie")
+        ])
+        self.users["operator"].capabilities = ["verification"]
+        self.users["operator"].save(update_fields=["capabilities"])
+        self.as_role("operator")
+        path = f"owner-identity/{identity.pk}/review/"
+        reason = "تصویر کارت خوانا نیست."
+        data = {"status": "rejected", "note": reason}
+        response = self.post(path, data)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(self.post(path, data).status_code, 400)
+        notice = Notification.objects.get(user=owner, kind="document")
+        self.assertIn(reason, notice.body)
+        self.assertIn("پرونده و مدارک من", notice.body)
+        event = RealtimeEvent.objects.get(kind="sms.document_rejected")
+        self.assertEqual((event.user_id, event.resource_id, event.channel), (owner.pk, notice.pk, "owner"))
+        self.as_role("owner")
+        self.assertContains(self.client.get("/api/notifications/"), reason)
+        self.client.force_authenticate(self.other)
+        self.assertNotContains(self.client.get("/api/notifications/"), reason)
+
     def test_owner_panel_map_chat_price_hold_and_kyc(self):
         created = self.post(
             "shipments/",

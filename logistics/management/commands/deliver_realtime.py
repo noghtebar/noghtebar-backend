@@ -6,11 +6,25 @@ from django.core.management.base import BaseCommand
 from django.db import close_old_connections
 from django.utils import timezone
 
-from logistics.models import RealtimeEvent
+from logistics.driver_flow import loopback_development
+from logistics.models import RealtimeEvent, User
 from logistics.realtime import deliver
 from logistics.push import deliver_push
+from logistics.sms import send_document_rejection_sms
 
 logger = logging.getLogger(__name__)
+
+
+def deliver_document_rejection(event):
+    if loopback_development():
+        return
+    document = {"driver": "مدارک رانندگی", "owner": "مدارک احراز هویت"}.get(event.channel)
+    phone = User.objects.filter(pk=event.user_id, is_active=True).values_list("phone", flat=True).first()
+    if not document or not phone:
+        return
+    result = send_document_rejection_sms(phone, document)
+    if not result.get("sent"):
+        raise RuntimeError(f"Document rejection SMS failed: {result.get('error', 'unavailable')}")
 
 
 def drain(push=False):
@@ -23,7 +37,12 @@ def drain(push=False):
             continue
         claimed = RealtimeEvent.objects.filter(pk=event.pk, available_at=lease)
         try:
-            (deliver_push if push else deliver)(event)
+            if push:
+                deliver_push(event)
+            elif event.kind == "sms.document_rejected":
+                deliver_document_rejection(event)
+            else:
+                deliver(event)
         except Exception:
             logger.exception("Realtime delivery failed for event %s", event.pk)
             if push and event.attempts >= 9:
@@ -41,7 +60,7 @@ def drain(push=False):
 
 
 class Command(BaseCommand):
-    help = "Deliver committed portal events to the WebSocket channel layer."
+    help = "Deliver committed portal events and transactional SMS, or browser push notifications with --push."
 
     def add_arguments(self, parser):
         parser.add_argument("--push", action="store_true")

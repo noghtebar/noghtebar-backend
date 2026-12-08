@@ -4,8 +4,9 @@ from unittest.mock import patch
 from django.test import SimpleTestCase, override_settings
 from rest_framework.test import APITestCase
 
-from logistics.models import User
-from logistics.sms import send_pattern_sms
+from logistics.management.commands.deliver_realtime import drain
+from logistics.models import RealtimeEvent, User
+from logistics.sms import send_document_rejection_sms, send_pattern_sms
 
 
 @override_settings(SMS_PROVIDER="melipayamak", SMS_USERNAME="", SMS_PASSWORD="")
@@ -35,6 +36,14 @@ class PatternSmsTests(SimpleTestCase):
         self.assertIn("text=4321", body)
         self.assertIn("to=09120000000", body)
         self.assertNotIn("panel-secret", result["provider_id"])
+
+    @override_settings(SMS_USERNAME="panel-user", SMS_PASSWORD="panel-secret", SMS_REJECTION_BODY_ID="678901")
+    @patch("logistics.sms.urllib.request.urlopen")
+    def test_document_rejection_uses_a_separate_melipayamak_pattern(self, opened):
+        opened.return_value.__enter__.return_value.read.return_value = b"<string>1234567890123456</string>"
+        result = send_document_rejection_sms("09120000000", "مدارک رانندگی")
+        self.assertTrue(result["sent"])
+        self.assertIn("bodyId=678901", opened.call_args.args[0].data.decode())
 
 
 @override_settings(
@@ -102,3 +111,34 @@ class SmsIrLoginTests(APITestCase):
         opened.return_value.__enter__.return_value.read.return_value = b'{"status":1,"data":null}'
         result = send_pattern_sms(self.phone, "0042")
         self.assertEqual(result, {"sent": False, "error": "invalid_response"})
+
+    @override_settings(DEBUG=False, SMS_IR_REJECTION_TEMPLATE_ID="67890")
+    @patch("logistics.sms.urllib.request.urlopen")
+    def test_rejection_worker_retries_using_the_document_template(self, opened):
+        from django.utils import timezone
+
+        user = User.objects.get(phone=self.phone)
+        event = RealtimeEvent.objects.create(kind="sms.document_rejected", user_id=user.pk, channel="driver")
+        opened.return_value.__enter__.return_value.read.return_value = b'{"status":115,"data":null}'
+        worker_logger = "logistics.management.commands.deliver_realtime"
+        with self.assertLogs(worker_logger, level="ERROR"):
+            drain()
+        event.refresh_from_db()
+        self.assertEqual(event.attempts, 1)
+        RealtimeEvent.objects.filter(pk=event.pk).update(available_at=timezone.now())
+        opened.return_value.__enter__.return_value.read.return_value = b'{"status":1,"data":{"messageId":123}}'
+        drain()
+        self.assertFalse(RealtimeEvent.objects.filter(pk=event.pk).exists())
+        self.assertEqual(json.loads(opened.call_args.args[0].data), {
+            "mobile": self.phone, "templateId": 67890,
+            "parameters": [{"name": "Document", "value": "مدارک رانندگی"}],
+        })
+
+    @override_settings(DEBUG=True, SITE_PUBLIC_URL="http://127.0.0.1:3005", SMS_IR_REJECTION_TEMPLATE_ID="67890")
+    @patch("logistics.sms.urllib.request.urlopen")
+    def test_rejection_worker_skips_live_sms_in_local_development(self, opened):
+        user = User.objects.get(phone=self.phone)
+        event = RealtimeEvent.objects.create(kind="sms.document_rejected", user_id=user.pk, channel="driver")
+        drain()
+        opened.assert_not_called()
+        self.assertFalse(RealtimeEvent.objects.filter(pk=event.pk).exists())

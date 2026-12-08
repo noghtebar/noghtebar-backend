@@ -24,7 +24,7 @@ from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.views import APIView
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiParameter
 from drf_spectacular.types import OpenApiTypes
-from .realtime import enqueue, notify_one, notify_many
+from .realtime import enqueue, notify_document_rejection, notify_one, notify_many
 from .operations import validate_identity_image
 from .schema import *
 from .models import *
@@ -1332,12 +1332,13 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
         identity.status = outcome
         identity.note = note
         identity.save(update_fields=["status", "note", "updated_at"])
-        approved = outcome == "approved"
-        notify_one(
-            user=user, kind="document",
-            title="مدارک احراز هویت تأیید شد" if approved else "مدارک احراز هویت نیاز به اصلاح دارد",
-            body="تصاویر شما تأیید شد. اکنون می‌توانید بار جدید ثبت کنید." if approved else note,
-        )
+        if outcome == "approved":
+            notify_one(
+                user=user, kind="document", title="مدارک احراز هویت تأیید شد",
+                body="تصاویر شما تأیید شد. اکنون می‌توانید بار جدید ثبت کنید.",
+            )
+        else:
+            notify_document_rejection(user, title="مدارک احراز هویت نیاز به اصلاح دارد", reason=note)
         audit(request.user, "owner.kyc", identity, {"status": outcome})
         return Response(OwnerIdentitySerializer(identity).data)
 

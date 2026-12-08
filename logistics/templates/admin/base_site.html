@@ -15,6 +15,25 @@
 {% if user.is_anonymous %}{% include "admin/color_theme_toggle.html" %}{% endif %}
 {% endblock %}
 
+{% block userlinks %}
+{% if site_url %}<a href="{{ site_url }}">مشاهدهٔ سایت</a> /{% endif %}
+{% if user.has_usable_password %}<a href="{% url 'admin:password_change' %}">تغییر رمز عبور</a> /{% endif %}
+<form id="logout-form" method="post" action="{% url 'admin:logout' %}">
+    {% csrf_token %}
+    <button type="submit">خروج از حساب</button>
+</form>
+{% if user.is_superuser or 'monitoring' in user.capabilities %}
+<a href="{% url 'admin:alamut_delivery' %}" aria-label="وضعیت تحویل اعلان‌ها" title="وضعیت تحویل اعلان‌ها">
+    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"
+         fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+         stroke-linejoin="round" aria-hidden="true">
+        <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/>
+    </svg>
+</a>
+{% endif %}
+{% include "admin/color_theme_toggle.html" %}
+{% endblock %}
+
 {% block footer %}
 {{ block.super }}
 {% if support_phone %}

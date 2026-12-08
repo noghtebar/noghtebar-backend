@@ -115,11 +115,12 @@ class DjangoOperationsTests(TestCase):
         login_page = self.client.get(login_url)
         self.assertContains(login_page, 'name="remember"')
         self.assertContains(login_page, 'id="id_remember" checked')
-        credentials = {"username": self.operator.username, "password": "StrongTest!2026"}
+        credentials = {"username": self.operator.username, "password": "StrongTest!2026", "phone": self.operator.phone}
 
         for remember in (True, False):
             with self.subTest(remember=remember):
                 form = {**credentials, **({"remember": "on"} if remember else {})}
+                form["sms_code"] = self.operator_sms_code(admin=True)
                 response = self.client.post(login_url, form)
                 self.assertEqual(response.status_code, 302)
                 cookie = response.cookies[settings.SESSION_COOKIE_NAME]
@@ -129,13 +130,34 @@ class DjangoOperationsTests(TestCase):
                 self.client.post(reverse("admin:logout"))
                 self.assertEqual(self.client.get(reverse("admin:index")).status_code, 302)
 
+    def operator_sms_code(self, *, admin=False):
+        with patch("logistics.sms.send_pattern_sms", return_value={"sent": True}) as send:
+            path = reverse("admin:login") if admin else "/api/auth/otp/request/"
+            data = {"phone": self.operator.phone, **({"send_sms": "1"} if admin else {"role": "operator"})}
+            response = self.client.post(path, data)
+            self.assertEqual(response.status_code, 200)
+        return send.call_args.args[1]
+
+    @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=True, SITE_PUBLIC_URL="http://127.0.0.1:3005")
+    @patch("logistics.sms.send_pattern_sms")
+    def test_admin_console_displays_the_local_code(self, send):
+        self.client.logout()
+        response = self.client.post(reverse("admin:login"), {
+            "phone": self.operator.phone,
+            "send_sms": "1",
+        })
+        self.assertContains(response, "کد ورود توسعه")
+        self.assertEqual(response.context["development_sms_code"], "1234")
+        send.assert_not_called()
+
     def test_operator_api_login_honors_remember_when_selected(self):
         self.client.logout()
-        credentials = {"username": self.operator.username, "password": "StrongTest!2026"}
+        credentials = {"username": self.operator.username, "password": "StrongTest!2026", "phone": self.operator.phone}
         for remember in (True, False):
             with self.subTest(remember=remember):
                 cache.clear()
-                response = self.client.post("/api/auth/login/", {**credentials, "remember": remember},
+                response = self.client.post("/api/auth/login/", {**credentials, "remember": remember,
+                                                                 "sms_code": self.operator_sms_code()},
                                             content_type="application/json")
                 self.assertEqual(response.status_code, 200, response.data)
                 cookie = response.cookies[settings.SESSION_COOKIE_NAME]
@@ -153,7 +175,9 @@ class DjangoOperationsTests(TestCase):
         result = self.client.post(path, {"action": "enable", "code": codes.at(mocked_time.return_value - 30)})
         self.assertEqual(result.status_code, 302)
         self.client.logout()
-        credentials = {"username": self.operator.username, "password": "StrongTest!2026"}
+        credentials = {"username": self.operator.username, "password": "StrongTest!2026", "phone": self.operator.phone}
+        credentials["sms_code"] = self.operator_sms_code(admin=True)
         self.assertEqual(self.client.post(reverse("admin:login"), credentials).status_code, 200)
+        credentials["sms_code"] = self.operator_sms_code(admin=True)
         credentials["code"] = codes.at(mocked_time.return_value)
         self.assertEqual(self.client.post(reverse("admin:login"), credentials).status_code, 302)

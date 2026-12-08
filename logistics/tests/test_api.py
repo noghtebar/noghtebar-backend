@@ -931,6 +931,15 @@ class AuthTests(TestCase):
         self.client = APIClient(enforce_csrf_checks=True)
 
     def login(self, **kwargs):
+        if kwargs.get("password", "StrongTest!2026") == "StrongTest!2026" and "role" not in kwargs:
+            with patch("logistics.sms.send_pattern_sms", return_value={"sent": True}) as send:
+                token = self.client.get("/api/auth/csrf/").data["csrfToken"]
+                started = self.client.post(
+                    "/api/auth/otp/request/", {"phone": self.user.phone, "role": self.user.role},
+                    format="json", HTTP_X_CSRFTOKEN=token,
+                )
+                self.assertEqual(started.status_code, 200, started.data)
+            kwargs = {"phone": self.user.phone, "sms_code": send.call_args.args[1], **kwargs}
         token = self.client.get("/api/auth/csrf/").data["csrfToken"]
         return self.client.post(
             "/api/auth/login/",
@@ -1093,7 +1102,29 @@ class PhoneEntryTests(TestCase):
     @override_settings(DEBUG=False, LOCAL_LOGIN_CODES=True)
     def test_local_login_option_is_unavailable_without_debug(self):
         self.assertFalse(self.client.get("/api/auth/csrf/").data["local_login_codes"])
-        self.assertEqual(self.otp("request", "09120000974", "operator").status_code, 403)
+        refused = self.otp("request", "09120000974", "operator")
+        self.assertNotIn("demo_code", refused.data)
+        self.assertFalse(PhoneLoginCode.objects.filter(phone="09120000974").exists())
+
+    @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=True, SITE_PUBLIC_URL="http://127.0.0.1:3005")
+    def test_local_staff_without_an_account_get_a_clear_error(self):
+        for role in ("inspector", "operator"):
+            result = self.otp("request", "09120000977", role)
+            self.assertEqual(result.status_code, 403)
+            self.assertEqual(result.data["code"], "local_staff_account_required")
+        self.assertFalse(PhoneLoginCode.objects.filter(phone="09120000977").exists())
+
+    @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=True, SITE_PUBLIC_URL="https://noghtebar.example")
+    @patch("logistics.sms.send_pattern_sms", return_value={"sent": True})
+    def test_staff_on_an_online_site_receive_sms_without_a_displayed_code(self, send):
+        for index, role in enumerate(("inspector", "operator")):
+            phone = f"0912000095{index}"
+            User.objects.create_user(username=role, phone=phone, role=role)
+            result = self.otp("request", phone, role)
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertNotIn("demo_code", result.data)
+            self.assertEqual(send.call_args.args[0], phone)
+        self.assertEqual(send.call_count, 2)
 
     @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=True)
     def test_local_operator_otp_requires_mfa_when_enabled(self):
@@ -1142,8 +1173,67 @@ class PhoneEntryTests(TestCase):
         self.assertFalse(User.objects.filter(phone=phone).exists())
         self.assertEqual(self.otp("verify", phone, "owner", code=code).status_code, 200)
         self.client.logout()
-        self.assertNotIn("demo_code", self.otp("request", phone, "driver").data)
-        self.assertEqual(self.otp("request", phone, "operator").status_code, 403)
+        self.assertEqual(self.otp("request", phone, "driver").data["code"], "phone_panel_mismatch")
+        self.assertNotIn("demo_code", self.otp("request", phone, "operator").data)
+
+    @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=True)
+    def test_remembered_session_has_an_absolute_fourteen_day_deadline(self):
+        from django.contrib.sessions.models import Session
+
+        signed_in_at = timezone.now()
+        deadline = signed_in_at + timedelta(days=14)
+        for index, role in enumerate(("owner", "driver", "inspector", "operator")):
+            with self.subTest(role=role):
+                cache.clear()
+                phone = f"0912000096{index}"
+                if role in ("inspector", "operator"):
+                    User.objects.create_user(username=role, role=role, phone=phone)
+                with patch("logistics.session_policy.timezone.now", return_value=signed_in_at):
+                    code = self.otp("request", phone, role).data["demo_code"]
+                    result = self.otp("verify", phone, role, code=code, remember=True)
+                    self.assertEqual(result.status_code, 200, result.data)
+                session_key = self.client.session.session_key
+                Session.objects.filter(session_key=session_key).update(
+                    expire_date=deadline + timedelta(days=5),
+                )
+                with patch("logistics.session_policy.timezone.now", return_value=deadline - timedelta(seconds=1)):
+                    self.assertEqual(self.client.get("/api/auth/me/").status_code, 200)
+                with patch("logistics.session_policy.timezone.now", return_value=deadline):
+                    self.assertEqual(self.client.get("/api/auth/me/").status_code, 403)
+                    code = self.otp("request", phone, role).data["demo_code"]
+                    result = self.otp("verify", phone, role, code=code, remember=True)
+                    self.assertEqual(result.status_code, 200, result.data)
+                self.assertNotEqual(self.client.session.session_key, session_key)
+                self.client.logout()
+
+    def test_existing_session_uses_the_previous_login_time(self):
+        from logistics.session_policy import LOGIN_DEADLINE
+
+        user = User.objects.create_user(username="legacy-owner", phone="09120000965", role="owner")
+        self.client.force_login(user)
+        session = self.client.session
+        del session[LOGIN_DEADLINE]
+        session.set_expiry(30 * 24 * 60 * 60)
+        session.save()
+        User.objects.filter(pk=user.pk).update(last_login=timezone.now() - timedelta(days=14))
+        self.assertEqual(self.client.get("/api/auth/me/").status_code, 403)
+
+    @override_settings(DEBUG=False, DEMO_ENABLED=False)
+    @patch("logistics.sms.send_pattern_sms")
+    def test_registered_phone_reports_the_correct_public_panel_without_sending_sms(self, send):
+        for owner_role, other_role, label, phone in (
+            ("owner", "driver", "صاحب بار", "09120000987"),
+            ("driver", "owner", "راننده", "09120000988"),
+        ):
+            with self.subTest(role=owner_role):
+                User.objects.create_user(username=owner_role, role=owner_role, phone=phone)
+                for action, data in (("request", {}), ("verify", {"code": "1234"})):
+                    refused = self.otp(action, phone, other_role, **data)
+                    self.assertEqual(refused.status_code, 403)
+                    self.assertEqual(refused.data["code"], "phone_panel_mismatch")
+                    self.assertIn(f"پنل {label}", refused.data["detail"])
+                self.assertFalse(PhoneLoginCode.objects.filter(phone=phone).exists())
+        send.assert_not_called()
 
     def test_legacy_customer_password_does_not_log_in(self):
         user = User.objects.create_user(username="old-owner", phone="09120000984", password="StrongTest!2026")

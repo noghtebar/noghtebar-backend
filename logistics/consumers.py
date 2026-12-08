@@ -10,10 +10,12 @@ from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.conf import settings
 from django.contrib.auth import get_user
+from django.contrib.auth.models import AnonymousUser
 from django.http import HttpRequest
 
 from .models import Complaint, Shipment, Ticket
 from .realtime import chat_group, user_group
+from .session_policy import session_expired
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +39,10 @@ def current_user(session_key):
     request = HttpRequest()
     store = import_module(settings.SESSION_ENGINE).SessionStore
     request.session = store(session_key=session_key)
-    return get_user(request)
+    user = get_user(request)
+    if user.is_authenticated and session_expired(request.session, user):
+        return AnonymousUser()
+    return user
 
 
 @database_sync_to_async
@@ -76,6 +81,9 @@ class PortalEvents(AsyncJsonWebsocketConsumer):
             self.role and user.role != self.role
         ):
             await self.close(4403)
+            return
+        if session_expired(self.scope["session"], user):
+            await self.close(4401)
             return
         self.group = user_group(user.pk)
         await self.channel_layer.group_add(self.group, self.channel_name)

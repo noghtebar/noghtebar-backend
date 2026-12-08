@@ -45,6 +45,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "logistics.middleware.SessionDeadline",
     "logistics.middleware.HostAccess",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -114,7 +115,7 @@ SESSION_COOKIE_NAME = COOKIE_PREFIX + "alamut_session"
 CSRF_COOKIE_NAME = COOKIE_PREFIX + "alamut_csrf"
 SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_AGE = 60 * 60 * 12
-REMEMBER_SESSION_AGE = 60 * 60 * 24 * 30
+REMEMBER_SESSION_AGE = 60 * 60 * 24 * 14
 SESSION_COOKIE_SECURE = not DEBUG
 CSRF_COOKIE_SECURE = not DEBUG
 SECURE_CONTENT_TYPE_NOSNIFF = True

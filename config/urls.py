@@ -44,7 +44,7 @@ urlpatterns = [
     path("api/auth/csrf/", v.csrf),
     path("api/auth/login/", v.LoginView.as_view()),
     path("api/auth/otp/", v.OtpRequestView.as_view(default_role="owner")),
-    path("api/auth/otp/confirm/", v.OtpVerifyView.as_view(default_role="owner", allow_create=False)),
+    path("api/auth/otp/confirm/", v.OtpVerifyView.as_view(default_role="owner")),
     path("api/auth/avatar/", v.avatar),
     path("api/auth/otp/request/", v.OtpRequestView.as_view()),
     path("api/auth/otp/verify/", v.OtpVerifyView.as_view()),

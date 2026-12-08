@@ -1,9 +1,11 @@
 """Driver accept, waybill, proof of delivery, chat, search and phone login."""
 
 import hashlib
+from math import ceil
 import math
 import secrets
 from uuid import uuid4
+from urllib.parse import urlsplit
 from datetime import timedelta
 
 from django.conf import settings
@@ -12,7 +14,7 @@ from django.core.signing import Signer, BadSignature
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, PermissionDenied, Throttled, ValidationError
 
 from .realtime import enqueue, notify_one, notify_many
 from .models import (
@@ -22,6 +24,7 @@ from .models import (
     DriverProfile,
     Notification,
     PhoneLoginCode,
+    PhoneLoginLimit,
     Shipment,
     ShipmentMessage,
     SmsOutbox,
@@ -493,60 +496,106 @@ def nearby_market(user, lat, lng, dest_province="", band=50):
 
 
 PUBLIC_PHONE_ROLES = (User.Role.OWNER, User.Role.DRIVER)
+PHONE_CODE_LIFETIME = 120
+PHONE_LOCK_MINUTES = (15, 30, 60, 120)
+LOCAL_PHONE_CODE = "1234"
 
 
-def request_phone_code(phone, role=None):
+class PhoneCodeExpired(APIException):
+    status_code = 400
+    default_detail = "کد منقضی یا نامعتبر است."
+    default_code = "otp_expired"
+
+
+def loopback_development():
+    return settings.DEBUG and urlsplit(settings.SITE_PUBLIC_URL).hostname in {
+        "127.0.0.1", "localhost", "::1",
+    }
+
+
+def local_login_codes_enabled():
+    return loopback_development() and settings.LOCAL_LOGIN_CODES
+
+
+def phone_login_limit(phone, now):
+    limit, _ = PhoneLoginLimit.objects.select_for_update().get_or_create(phone=phone)
+    if limit.locked_until and limit.locked_until > now:
+        raise Throttled(
+            wait=(limit.locked_until - now).total_seconds(),
+            detail="ورود با این شماره موقتاً محدود شده است.",
+            code="otp_locked",
+        )
+    return limit
+
+
+def normalize_login_phone(phone):
     phone = normalize_phone(phone)
     if len(phone) != 11 or not phone.startswith("09") or not phone.isascii() or not phone.isdigit():
         raise ValidationError("شماره موبایل معتبر نیست.")
+    return phone
+
+
+def request_phone_code(phone, role=None):
+    phone = normalize_login_phone(phone)
     user = User.objects.filter(phone=phone).only("role", "is_active").first()
     role = role or (user.role if user else None)
     if user:
-        if not user.is_active or role != user.role or role == User.Role.OPERATOR:
+        if not user.is_active or role != user.role:
+            return None
+        if role == User.Role.OPERATOR and not local_login_codes_enabled():
             return None
     elif role not in PUBLIC_PHONE_ROLES:
         return None
 
-    now = timezone.now()
-    recent = PhoneLoginCode.objects.filter(
-        phone=phone, created_at__gte=now - timedelta(minutes=10)
-    ).count()
-    if recent >= 5:
-        raise ValidationError("تعداد درخواست کد زیاد است. کمی بعد دوباره تلاش کنید.")
-    code = f"{secrets.randbelow(10000):04d}"
-    record = PhoneLoginCode.objects.create(
-        phone=phone,
-        code_hash=_hash(f"{role}:{code}"),
-        expires_at=now + timedelta(minutes=2),
-    )
-    queue_sms(phone, f"کد ورود نقطه بار: {code}")
-    from .sms import send_pattern_sms
+    local = local_login_codes_enabled()
+    demo = settings.DEMO_ENABLED and loopback_development()
+    code = LOCAL_PHONE_CODE if local else f"{secrets.randbelow(10000):04d}"
+    with transaction.atomic():
+        now = timezone.now()
+        phone_login_limit(phone, now)
+        codes = PhoneLoginCode.objects.filter(phone=phone).order_by("-created_at", "-pk")
+        latest = codes.first()
+        if latest and latest.expires_at > now:
+            return LOCAL_PHONE_CODE if local else None, ceil((latest.expires_at - now).total_seconds())
+        recent = list(codes.filter(created_at__gte=now - timedelta(minutes=10))[:5])
+        if len(recent) == 5:
+            raise Throttled(wait=(recent[-1].created_at + timedelta(minutes=10) - now).total_seconds())
+        record = PhoneLoginCode.objects.create(
+            phone=phone,
+            code_hash=_hash(f"{role}:{code}"),
+            expires_at=now + timedelta(seconds=PHONE_CODE_LIFETIME),
+        )
 
-    outcome = send_pattern_sms(phone, code)
-    if not outcome.get("sent") and not settings.DEMO_ENABLED:
-        record.expires_at = timezone.now()
-        record.save(update_fields=["expires_at"])
-        raise ValidationError("ارسال پیامک انجام نشد. کمی بعد دوباره تلاش کنید.")
-    return code
+    if not local and not demo:
+        from .sms import send_pattern_sms
+
+        if not send_pattern_sms(phone, code).get("sent"):
+            PhoneLoginCode.objects.filter(pk=record.pk).update(expires_at=timezone.now())
+            raise ValidationError("ارسال پیامک انجام نشد. کمی بعد دوباره تلاش کنید.")
+    return (code if local or demo else None), max(0, ceil((record.expires_at - timezone.now()).total_seconds()))
 
 
 def verify_phone_code(phone, code, role=None, *, allow_create=False):
-    phone = normalize_phone(phone)
+    phone = normalize_login_phone(phone)
     code = str(code or "").strip().translate(
         str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
     )
+    lock_minutes = None
     with transaction.atomic():
+        now = timezone.now()
+        limit = phone_login_limit(phone, now)
         record = (
             PhoneLoginCode.objects.select_for_update()
             .filter(phone=phone)
             .order_by("-created_at", "-pk")
             .first()
         )
-        now = timezone.now()
         if not record or record.expires_at <= now or record.attempts >= 5:
-            raise ValidationError("کد منقضی یا نامعتبر است.")
+            raise PhoneCodeExpired()
         user = User.objects.filter(phone=phone).first()
         role = role or (user.role if user else None)
+        if role == User.Role.OPERATOR and not local_login_codes_enabled():
+            raise PermissionDenied("این پنل از ورود پیامکی استفاده نمی‌کند.")
         if secrets.compare_digest(record.code_hash, _hash(f"{role}:{code}")):
             if user is None and allow_create and role in PUBLIC_PHONE_ROLES:
                 user, created = User.objects.get_or_create(
@@ -564,10 +613,24 @@ def verify_phone_code(phone, code, role=None, *, allow_create=False):
             # Keep the latest record to prevent replay and preserve the request limit.
             record.expires_at = now
             record.save(update_fields=["expires_at"])
+            limit.failed_attempts = 0
+            limit.lock_level = 0
+            limit.locked_until = None
+            limit.save(update_fields=["failed_attempts", "lock_level", "locked_until"])
             return user
 
         record.attempts += 1
-        record.save(update_fields=["attempts"])
+        limit.failed_attempts += 1
+        if limit.failed_attempts >= 5:
+            lock_minutes = PHONE_LOCK_MINUTES[limit.lock_level]
+            limit.lock_level = min(limit.lock_level + 1, len(PHONE_LOCK_MINUTES) - 1)
+            limit.failed_attempts = 0
+            limit.locked_until = now + timedelta(minutes=lock_minutes)
+            record.expires_at = now
+        record.save(update_fields=["attempts", "expires_at"])
+        limit.save(update_fields=["failed_attempts", "lock_level", "locked_until"])
+    if lock_minutes is not None:
+        raise Throttled(wait=lock_minutes * 60, detail="ورود با این شماره موقتاً محدود شده است.", code="otp_locked")
     raise ValidationError("کد واردشده اشتباه است.")
 
 

@@ -230,6 +230,7 @@ def shipment_scope(user, market=True):
         "offers__driver",
         "inspections__inspector",
         "documents",
+        "delivery_photos",
         "locations",
     )
     if user.role == "owner":
@@ -811,7 +812,10 @@ class ShipmentViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="delivery-photos")
     def delivery_photos(self, request, pk=None):
         photo = add_delivery_photo(request.user, self.get_object().pk, request.FILES.get("file"))
-        return Response({"id": photo.pk, "count": photo.shipment.delivery_photos.count()}, status=201)
+        return Response({
+            **delivery_photo_reference(photo),
+            "count": photo.shipment.delivery_photos.count(),
+        }, status=201)
 
     @extend_schema(request=OpenApiTypes.OBJECT, responses=ShipmentSerializer)
     @action(detail=True, methods=["post"])
@@ -905,12 +909,7 @@ def download(request, pk):
     doc = get_object_or_404(
         Document, pk=pk, shipment__in=shipment_scope(request.user, market=False)
     )
-    try:
-        return FileResponse(doc.file.open("rb"), as_attachment=True, filename=doc.name)
-    except FileNotFoundError as error:
-        from rest_framework.exceptions import NotFound
-
-        raise NotFound("فایل این سند پیدا نشد.") from error
+    return photo_attachment(request, doc.file, doc.name)
 
 
 @extend_schema(responses={(200, "application/octet-stream"): OpenApiTypes.BINARY})
@@ -919,16 +918,7 @@ def complaint_photo(request, pk):
     photo = get_object_or_404(ComplaintPhoto, pk=pk)
     if request.user.role != "operator" and photo.complaint.user_id != request.user.id:
         raise PermissionDenied()
-    try:
-        return FileResponse(
-            photo.file.open("rb"),
-            as_attachment=True,
-            filename=photo.file.name.rsplit("/", 1)[-1],
-        )
-    except FileNotFoundError as error:
-        from rest_framework.exceptions import NotFound
-
-        raise NotFound("فایل این مدرک پیدا نشد.") from error
+    return photo_attachment(request, photo.file)
 
 
 @extend_schema(responses={(200, "application/octet-stream"): OpenApiTypes.BINARY})
@@ -950,10 +940,11 @@ def owner_kyc_download(request, pk):
 @api_view(["GET", "POST"])
 def avatar(request):
     if request.method == "GET":
-        if not request.user.avatar:
+        photo = request.user.profile_photo
+        if not photo:
             raise ValidationError("تصویری ثبت نشده است.")
         try:
-            return FileResponse(request.user.avatar.open("rb"))
+            return FileResponse(photo.open("rb"))
         except FileNotFoundError as error:
             from rest_framework.exceptions import NotFound
 
@@ -1517,11 +1508,17 @@ def places(request):
 def waybill_download(request, pk):
     shipment = get_object_or_404(Shipment, pk=pk)
     waybill = getattr(shipment, "waybill", None)
+    photo = waybill.photo if waybill and waybill.photo else shipment.waybill_photo
     allowed = request.user.role == "operator" or shipment.driver_id == request.user.pk or shipment.owner_id == request.user.pk or shipment.inspector_id == request.user.pk
-    if not waybill or not waybill.photo or not allowed:
+    if not photo or not allowed:
         raise PermissionDenied()
     try:
-        return FileResponse(waybill.photo.open("rb"), as_attachment=False, filename=waybill.photo_name or "waybill")
+        filename = waybill.photo_name if waybill and waybill.photo else None
+        if request.query_params.get("download") == "1":
+            return FileResponse(photo.open("rb"), as_attachment=True, filename=filename or photo.name.rsplit("/", 1)[-1])
+        if request.query_params.get("preview") == "1":
+            return photo_attachment(request, photo, filename)
+        return FileResponse(photo.open("rb"), as_attachment=False, filename=filename or photo.name.rsplit("/", 1)[-1])
     except FileNotFoundError as error:
         from rest_framework.exceptions import NotFound
 
@@ -1683,4 +1680,30 @@ def inspection_photo_download(request, pk):
     }
     if not allowed:
         raise PermissionDenied()
-    return FileResponse(photo.file.open("rb"), as_attachment=True, filename=photo.file.name.rsplit("/", 1)[-1])
+    return photo_attachment(request, photo.file)
+
+
+@extend_schema(responses=OpenApiTypes.BINARY)
+@api_view(["GET"])
+def delivery_photo_download(request, pk):
+    photo = get_object_or_404(
+        DeliveryPhoto, pk=pk, shipment__in=shipment_scope(request.user, market=False)
+    )
+    return photo_attachment(request, photo.file)
+
+
+def photo_attachment(request, file, filename=None):
+    from rest_framework.exceptions import NotFound
+
+    filename = filename or file.name.rsplit("/", 1)[-1]
+    mime = {
+        "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp",
+    }.get(filename.rsplit(".", 1)[-1].lower())
+    inline = request.query_params.get("preview") == "1" and mime is not None
+    try:
+        return FileResponse(
+            file.open("rb"), filename=filename, as_attachment=not inline,
+            content_type=mime if inline else None,
+        )
+    except FileNotFoundError as error:
+        raise NotFound("فایل پیدا نشد.") from error

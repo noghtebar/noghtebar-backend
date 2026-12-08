@@ -219,10 +219,14 @@ class ShipmentDocumentAdmin(CapabilityAdmin):
 
     @admin.display(description="فایل سند")
     def download(self, obj):
-        return format_html(
-            '<a href="{}">دانلود فایل سند</a>',
-            reverse("shipment-document-download", args=[obj.pk]),
-        )
+        url = reverse("shipment-document-download", args=[obj.pk])
+        if obj.name.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+            return format_html(
+                '<img class="alamut-attachment-image" src="{}?preview=1" alt="{}" loading="lazy">'
+                '<a href="{}">دانلود فایل سند</a>',
+                url, obj.name, url,
+            )
+        return format_html('<a href="{}">دانلود فایل سند</a>', url)
 
 
 @admin.register(User)

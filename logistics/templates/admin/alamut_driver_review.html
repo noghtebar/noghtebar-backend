@@ -58,9 +58,11 @@
                             <span class="alamut-status" data-status="{{ item.file.status }}">{{ item.file.get_status_display }}</span>
                             <a class="alamut-download" href="{% url 'credential-download' item.file.pk %}">دانلود فایل</a>
                             <a class="alamut-download" href="{% url 'admin:logistics_drivercredential_change' item.file.pk %}">بررسی جداگانه</a>
-                            {% if profile.license_number %}
-                            <a class="alamut-download" href="{% url 'credential-download' item.file.pk %}?preview=1" target="_blank" rel="noopener">پیش‌نمایش تصویر</a>
+                            {% with extension=item.file.original_name|lower|slice:"-4:" %}
+                            {% if extension == ".jpg" or extension == ".png" or extension == "jpeg" or extension == "webp" %}
+                            <img class="alamut-attachment-image" src="{% url 'credential-download' item.file.pk %}?preview=1" alt="پیش‌نمایش تصویر {{ item.label }}" loading="lazy">
                             {% endif %}
+                            {% endwith %}
                             <div class="alamut-filename"><bdi>{{ item.file.original_name }}</bdi></div>
                             {% if item.file.note %}<p class="alamut-help">{{ item.file.note }}</p>{% endif %}
                         {% else %}

@@ -30,7 +30,8 @@
             {% for file in files %}
             <div class="alamut-document">
                 <h3>{{ file.get_slot_display }}</h3>
-                <a class="alamut-download" href="{% url 'owner-kyc-download' file.pk %}?preview=1" target="_blank" rel="noopener">پیش‌نمایش تصویر</a>
+                <img class="alamut-attachment-image" src="{% url 'owner-kyc-download' file.pk %}?preview=1" alt="پیش‌نمایش تصویر {{ file.get_slot_display }}" loading="lazy">
+                <a class="alamut-download" href="{% url 'owner-kyc-download' file.pk %}">دانلود تصویر</a>
             </div>
             {% empty %}
             <p>تصویری بارگذاری نشده است.</p>

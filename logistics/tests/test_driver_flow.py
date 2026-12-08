@@ -167,6 +167,24 @@ class DriverFlowTests(TestCase):
         self.assertEqual(done.status_code, 200, done.data)
         self.assertEqual(done.data["status"], "delivered")
         self.assertEqual(done.data["pod"]["photo_count"], 3)
+        photo_url = done.data["pod"]["photos"][0]["url"]
+        self.assertIn("inline", self.client.get(photo_url + "?preview=1")["Content-Disposition"])
+        self.assertIn("attachment", self.client.get(photo_url)["Content-Disposition"])
+        self.as_role("inspector")
+        self.assertEqual(self.client.get(photo_url + "?preview=1").status_code, 200)
+        other = User.objects.create_user(username="other-owner", role="owner", phone="09120000991")
+        self.client.force_authenticate(other)
+        self.assertEqual(self.client.get(photo_url + "?preview=1").status_code, 404)
+
+    def test_driver_avatar_uses_authenticated_photo_url(self):
+        self.as_role("driver")
+        response = self.client.post("/api/onboarding/avatar/", {"file": png()}, format="multipart")
+        self.assertEqual(response.status_code, 200, response.data)
+        url = response.data["user"]["avatar_url"]
+        self.assertTrue(url.startswith("/api/auth/avatar/?v="))
+        photo = self.client.get(url)
+        self.assertEqual(photo.status_code, 200)
+        self.assertEqual(photo["Content-Type"], "image/png")
 
     @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=False, DEMO_ENABLED=True, SMS_USERNAME="", SMS_PASSWORD="")
     def test_nearby_and_phone_login(self):

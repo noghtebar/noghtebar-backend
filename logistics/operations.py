@@ -209,6 +209,7 @@ def prepare_profile_edit(user, profile):
 
 def profile_data(user):
     profile, _ = DriverProfile.objects.get_or_create(user=user)
+    user.driver_profile = profile
     from .serializers import UserSerializer, VehicleSerializer
 
     return {

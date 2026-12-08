@@ -1,3 +1,5 @@
+from hashlib import sha256
+
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
@@ -46,12 +48,11 @@ class UserSerializer(serializers.ModelSerializer):
         return driver_market_enabled(obj)
 
     def get_avatar_url(self, obj) -> str:
-        if obj.avatar:
-            return "/api/auth/avatar/"
-        profile = getattr(obj, "driver_profile", None)
-        if profile and profile.avatar:
-            return profile.avatar.url
-        return ""
+        photo = obj.profile_photo
+        if not photo:
+            return ""
+        version = sha256(photo.name.encode()).hexdigest()[:16]
+        return f"/api/auth/avatar/?v={version}"
 
     @extend_schema_field(OpenApiTypes.OBJECT)
     def get_vehicle(self, obj):
@@ -147,6 +148,7 @@ class InspectionSerializer(serializers.ModelSerializer):
             {
                 "id": photo.id,
                 "kind": photo.kind,
+                "name": photo.file.name.rsplit("/", 1)[-1],
                 "url": f"/api/inspection-photos/{photo.id}/download/",
             }
             for photo in obj.photos.all()
@@ -185,6 +187,14 @@ class InspectionSerializer(serializers.ModelSerializer):
             "created_at",
             "photos",
         ]
+
+
+def delivery_photo_reference(photo):
+    return {
+        "id": photo.pk,
+        "name": photo.file.name.rsplit("/", 1)[-1],
+        "url": f"/api/delivery-photos/{photo.pk}/download/",
+    }
 
 
 class DocumentSerializer(serializers.ModelSerializer):
@@ -276,14 +286,16 @@ class ShipmentSerializer(serializers.ModelSerializer):
         data["eta_hours"] = hours
         waybill = one_to_one("waybill")
         proof = one_to_one("delivery_proof")
+        waybill_photo = waybill.photo if waybill and waybill.photo else obj.waybill_photo
         data["waybill"] = (
             {
-                "sms_sent": bool(waybill and waybill.sms_sent_at),
-                "code_verified": bool(waybill and waybill.verified_at),
-                "photo_url": f"/api/waybills/{obj.pk}/photo/" if waybill and waybill.photo else "",
+                "sms_sent": bool(obj.waybill_sent_at or (waybill and waybill.sms_sent_at)),
+                "code_verified": bool(obj.waybill_verified_at or (waybill and waybill.verified_at)),
+                "photo_url": f"/api/waybills/{obj.pk}/photo/" if waybill_photo else "",
+                "photo_name": (waybill.photo_name if waybill else "") or (waybill_photo.name.rsplit("/", 1)[-1] if waybill_photo else ""),
                 "code": reveal_code(waybill.code_signed) if user.role == "operator" and waybill else "",
             }
-            if waybill
+            if waybill or waybill_photo
             else None
         )
         data["pod"] = {
@@ -292,6 +304,10 @@ class ShipmentSerializer(serializers.ModelSerializer):
             "verified": bool(proof and proof.verified),
             "exception_reason": (proof.exception_reason if proof else ""),
         }
+        if user.role != "driver" or obj.driver_id == user.id:
+            data["pod"]["photos"] = [
+                delivery_photo_reference(photo) for photo in obj.delivery_photos.all()
+            ]
         data["destination_locked"] = False
         if user.role == "driver" and obj.driver_id != user.id:
             for key in [

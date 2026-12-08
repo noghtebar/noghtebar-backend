@@ -520,8 +520,25 @@ class FreightTests(TestCase):
         self.assertEqual(r.status_code, 201, r.data)
         url = r.data["url"]
         self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertIn("attachment", self.client.get(url + "?preview=1")["Content-Disposition"])
+
+        image = BytesIO()
+        Image.new("RGB", (4, 4)).save(image, "PNG")
+        upload = self.client.post(
+            f"/api/shipments/{s.pk}/documents/",
+            {"file": SimpleUploadedFile("cargo.png", image.getvalue(), content_type="image/png")},
+            format="multipart",
+        )
+        self.assertEqual(upload.status_code, 201, upload.data)
+        image_url = upload.data["url"]
+        preview = self.client.get(image_url + "?preview=1")
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview["Content-Type"], "image/png")
+        self.assertIn("inline", preview["Content-Disposition"])
+        self.assertIn("attachment", self.client.get(image_url)["Content-Disposition"])
         self.client.force_authenticate(self.other)
         self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.get(image_url + "?preview=1").status_code, 404)
         shutil.rmtree(tempfile.gettempdir() + "/alamut-tests-media", ignore_errors=True)
 
     def test_file_signature_and_extension_checked(self):

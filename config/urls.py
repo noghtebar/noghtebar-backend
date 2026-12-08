@@ -50,6 +50,7 @@ urlpatterns = [
     path("api/auth/otp/verify/", v.OtpVerifyView.as_view()),
     path("api/places/", v.places),
     path("api/waybills/<int:pk>/photo/", v.waybill_download),
+    path("api/delivery-photos/<int:pk>/download/", v.delivery_photo_download),
     path("api/inspectors/", v.inspectors),
     path("api/inspectors/<int:pk>/", v.inspector_detail),
     path("api/inspections/<int:pk>/decision/", v.inspection_decision),

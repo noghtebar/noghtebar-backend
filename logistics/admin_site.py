@@ -251,7 +251,7 @@ class AlamutAdminSite(admin.AdminSite):
             "admin/alamut_security.html",
             {
                 **self.each_context(request),
-                "title": "امنیت حساب مدیریت",
+                "title": "حساب کاربری",
                 "setup": setup,
                 "enabled": bool(security and security.enabled),
                 "pending": bool(security and security.pending_secret),

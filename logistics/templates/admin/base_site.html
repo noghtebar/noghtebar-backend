@@ -15,6 +15,16 @@
 {% if user.is_anonymous %}{% include "admin/color_theme_toggle.html" %}{% endif %}
 {% endblock %}
 
+{% block welcome-msg %}
+<a href="{% url 'admin:alamut_security' %}" aria-label="حساب کاربری">
+    {% firstof user.get_full_name user.get_username %}
+</a>
+{% endblock %}
+{% block userlinks %}
+{% if site_url %}<a href="{{ site_url }}">مشاهدهٔ سایت</a>{% endif %}
+{% include "admin/color_theme_toggle.html" %}
+{% endblock %}
+
 {% block footer %}
 {{ block.super }}
 {% if support_phone %}

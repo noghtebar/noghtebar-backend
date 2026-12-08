@@ -6,7 +6,6 @@
     {% if user.is_superuser or 'verification' in user.capabilities %}<a class="alamut-card" href="{% url 'admin:logistics_owneridentity_changelist' %}?status__exact=pending"><strong>احراز هویت صاحب بار</strong><span>بررسی مدارک در انتظار تأیید</span></a>{% endif %}
     {% if user.is_superuser or 'monitoring' in user.capabilities %}<a class="alamut-card" href="{% url 'admin:alamut_driver_map' %}"><strong>نقشهٔ رانندگان در مسیر</strong><span>آخرین موقعیت سفرهای فعال</span></a>{% endif %}
     {% if user.is_superuser or 'monitoring' in user.capabilities %}<a class="alamut-card" href="{% url 'admin:alamut_send_notification' %}"><strong>ارسال اعلان</strong></a><a class="alamut-card" href="{% url 'admin:alamut_delivery' %}"><strong>وضعیت تحویل اعلان‌ها</strong></a>{% endif %}
-    <a class="alamut-card" href="{% url 'admin:alamut_security' %}"><strong>امنیت حساب</strong><span>تنظیم ورود دومرحله‌ای</span></a>
 </nav>
 {{ block.super }}
 {% endblock %}

@@ -1,6 +1,15 @@
 {% extends "admin/base_site.html" %}
 {% block content %}
-<p><a href="{% url 'admin:index' %}">بازگشت به مدیریت</a></p>
+<div class="module">
+  <h2>اطلاعات حساب</h2>
+  <p>{% firstof user.get_full_name user.get_username %}</p>
+  {% if user.phone %}<p>شماره موبایل <bdi dir="ltr">{{ user.phone }}</bdi></p>{% endif %}
+  {% if user.has_usable_password %}
+    <p><a href="{% url 'admin:password_change' %}">تغییر رمز عبور</a></p>
+  {% endif %}
+</div>
+<div class="module">
+<h2>ورود دومرحله‌ای</h2>
 {% if enabled %}
   <p>ورود دومرحله‌ای فعال است.</p>
   <form method="post">
@@ -32,4 +41,9 @@
     </form>
   {% endif %}
 {% endif %}
+</div>
+<form id="logout-form" method="post" action="{% url 'admin:logout' %}">
+  {% csrf_token %}
+  <button type="submit" class="button">خروج از حساب</button>
+</form>
 {% endblock %}

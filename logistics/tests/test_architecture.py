@@ -126,6 +126,9 @@ class DjangoOperationsTests(TestCase):
                 self.assertEqual(cookie["max-age"], settings.REMEMBER_SESSION_AGE if remember else "")
                 index = self.client.get(reverse("admin:index"))
                 self.assertContains(index, "confirm-logout.js")
+                self.assertNotContains(index, 'id="logout-form"')
+                profile = self.client.get(reverse("admin:alamut_security"))
+                self.assertContains(profile, 'id="logout-form"')
                 self.client.post(reverse("admin:logout"))
                 self.assertEqual(self.client.get(reverse("admin:index")).status_code, 302)
 

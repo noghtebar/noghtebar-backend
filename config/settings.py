@@ -1,6 +1,8 @@
 import os
+import re
 from pathlib import Path
 from dotenv import load_dotenv
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
@@ -191,6 +193,19 @@ EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "0") == "1"
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "no-reply@localhost")
 EMAIL_TIMEOUT = 10
 SMS_PROVIDER = os.getenv("SMS_PROVIDER", "melipayamak").strip().lower()
+DJANGO_ADMIN_SHARED_SMS_USERNAME = os.getenv("DJANGO_ADMIN_SHARED_SMS_USERNAME", "").strip()
+shared_sms_recipients = os.getenv("DJANGO_ADMIN_SHARED_SMS_RECIPIENTS", "").strip()
+DJANGO_ADMIN_SHARED_SMS_RECIPIENTS = tuple(
+    number.strip() for number in shared_sms_recipients.split(",")
+) if shared_sms_recipients else ()
+if DJANGO_ADMIN_SHARED_SMS_USERNAME or DJANGO_ADMIN_SHARED_SMS_RECIPIENTS:
+    if (
+        not DJANGO_ADMIN_SHARED_SMS_USERNAME
+        or len(DJANGO_ADMIN_SHARED_SMS_RECIPIENTS) != 2
+        or len(set(DJANGO_ADMIN_SHARED_SMS_RECIPIENTS)) != 2
+        or not all(re.fullmatch(r"09[0-9]{9}", number) for number in DJANGO_ADMIN_SHARED_SMS_RECIPIENTS)
+    ):
+        raise ImproperlyConfigured("Shared admin SMS requires a username and two distinct mobile numbers.")
 LOCAL_LOGIN_CODES = os.getenv("LOCAL_LOGIN_CODES", "1") == "1"
 SMS_IR_API_KEY = os.getenv("SMS_IR_API_KEY", "").strip()
 SMS_IR_TEMPLATE_ID = os.getenv("SMS_IR_TEMPLATE_ID", "").strip()

@@ -1,6 +1,7 @@
 """City names and approximate coordinates for driver search."""
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -51,6 +52,8 @@ def city_key(label):
 # Additional coordinates are approximate. Keep current city-level points first.
 with Path(__file__).with_name("iran_cities.json").open(encoding="utf-8") as file:
     reference_cities = json.load(file)
+with Path(__file__).with_name("owner_cities.json").open(encoding="utf-8") as file:
+    OWNER_CITIES = {city["id"]: city for city in json.load(file)}
 known_cities = {(city["province"], city_key(city["name"])) for city in CITIES}
 CITIES.extend(
     {"province": province, "name": name, "lat": lat, "lng": lng}
@@ -60,15 +63,36 @@ CITIES.extend(
 )
 PROVINCE_CITIES = {}
 CITY_INDEX = {}
+CITY_PAIRS = {}
+TEHRAN_ZONES = {
+    "مرکز، شمال و بافت متراکم", "غرب و شمال غرب", "غرب مرکزی و جنوب غرب صنعتی",
+    "شرق و شمال شرق", "جنوب و جنوب شرق",
+}
 for city in CITIES:
     PROVINCE_CITIES.setdefault(city["province"], []).append(city)
     CITY_INDEX.setdefault(city_key(city["name"]), city)
+    CITY_PAIRS.setdefault((city_key(city["name"]), city_key(city["province"])), city)
 
 
-def lookup(label):
+def haversine(lat1, lng1, lat2, lng2):
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlng = math.radians(lng2 - lng1)
+    a = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dlng / 2) ** 2
+    return 12742 * math.asin(min(1, math.sqrt(a)))
+
+
+def lookup(label, province_name="", city_id=None):
     text = (label or "").strip()
     if not text:
         return None
+    if city_id:
+        city = OWNER_CITIES.get(city_id)
+        if city and city_key(city["name"]) == city_key(text) and city["province"] == province_name:
+            return city
+        return None
+    if province_name:
+        return CITY_PAIRS.get((city_key(text), city_key(province_name)))
     province = PROVINCE_CITIES.get(text.removeprefix("استان "))
     if province and text.startswith("استان "):
         return province[0]

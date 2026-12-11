@@ -173,6 +173,10 @@ class Shipment(models.Model):
     title = models.CharField(max_length=140, verbose_name="عنوان")
     origin = models.CharField(max_length=80, verbose_name="مبدأ")
     destination = models.CharField(max_length=80, verbose_name="مقصد")
+    origin_province = models.CharField(max_length=80, blank=True, default="", verbose_name="استان مبدأ")
+    destination_province = models.CharField(max_length=80, blank=True, default="", verbose_name="استان مقصد")
+    origin_city_id = models.PositiveBigIntegerField(null=True, blank=True, verbose_name="شناسهٔ شهر مبدأ")
+    destination_city_id = models.PositiveBigIntegerField(null=True, blank=True, verbose_name="شناسهٔ شهر مقصد")
     origin_address = models.TextField(max_length=1000, verbose_name="نشانی مبدأ")
     destination_address = models.TextField(
         max_length=1000, blank=True, verbose_name="نشانی مقصد"
@@ -197,6 +201,8 @@ class Shipment(models.Model):
     cargo_value = models.PositiveBigIntegerField(
         default=0, verbose_name="ارزش بار (تومان)"
     )
+    tractor_type = models.CharField(max_length=40, blank=True, default="", verbose_name="نوع کشنده")
+    trailer_variants = models.JSONField(default=list, blank=True, verbose_name="انواع گاری")
     price = models.PositiveBigIntegerField(
         validators=[MinValueValidator(1000)], verbose_name="کرایه (تومان)"
     )

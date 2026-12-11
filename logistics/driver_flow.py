@@ -2,7 +2,6 @@
 
 import hashlib
 from math import ceil
-import math
 import secrets
 from uuid import uuid4
 from urllib.parse import urlsplit
@@ -32,7 +31,8 @@ from .models import (
     Vehicle,
     Waybill,
 )
-from .places import CITIES, PROVINCE_CITIES, city_key, lookup
+from .places import CITIES, PROVINCE_CITIES, city_key, haversine, lookup
+from .vehicle_matching import matching_shipments, vehicle_matches
 from .services import (
     ACTIVE_TRIP,
     GPS_STATUSES,
@@ -89,12 +89,16 @@ def notify_matching_drivers(shipment):
         role="driver",
         is_active=True,
         verified=True,
-        vehicle__kind=shipment.vehicle_type,
+        vehicle__capacity__gte=shipment.weight,
         vehicle__available=True,
-    )
+    ).select_related("vehicle")
+    if shipment.tractor_type:
+        drivers = drivers.exclude(vehicle__tractor_type="")
+    else:
+        drivers = drivers.filter(vehicle__kind=shipment.vehicle_type)
     rows = []
     for driver in drivers:
-        if not driver_market_enabled(driver):
+        if not vehicle_matches(shipment, driver.vehicle) or not driver_market_enabled(driver):
             continue
         rows.append(
             Notification(
@@ -129,7 +133,7 @@ def accept_shipment(user, shipment_id):
     if not driver_market_enabled(driver):
         raise PermissionDenied(DOCS_REQUIRED, code="driver_documents_required")
     shipment = _lock_market(shipment_id)
-    if shipment.status != "approved":
+    if shipment.status != "approved" or shipment.driver_id:
         raise ValidationError("این بار دیگر قابل قبول نیست.")
     if shipment.offer_expires_at and shipment.offer_expires_at <= timezone.now():
         raise ValidationError("مهلت قبول این پیشنهاد تمام شده است.")
@@ -140,8 +144,8 @@ def accept_shipment(user, shipment_id):
     vehicle = Vehicle.objects.filter(driver=driver).first()
     if not vehicle or not vehicle.available:
         raise ValidationError("ناوگان شما آماده دریافت بار نیست.")
-    if vehicle.kind != shipment.vehicle_type or vehicle.capacity < shipment.weight:
-        raise ValidationError("نوع یا ظرفیت خودرو با این بار مطابقت ندارد.")
+    if not vehicle_matches(shipment, vehicle):
+        raise ValidationError("نوع، ظرفیت یا ابعاد خودرو با این بار مطابقت ندارد.")
     shipment.driver = driver
     shipment.status = "assigned"
     shipment.save(update_fields=["driver", "status", "updated_at"])
@@ -395,19 +399,10 @@ def post_message(user, shipment_id, body):
     return message
 
 
-def haversine(lat1, lng1, lat2, lng2):
-    radius = 6371
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dphi = math.radians(lat2 - lat1)
-    dlng = math.radians(lng2 - lng1)
-    a = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dlng / 2) ** 2
-    return 2 * radius * math.asin(math.sqrt(a))
-
-
 def shipment_origin(shipment, *, city_only=False):
     if not city_only and shipment.origin_lat is not None and shipment.origin_lng is not None:
         return float(shipment.origin_lat), float(shipment.origin_lng)
-    city = lookup(shipment.origin)
+    city = lookup(shipment.origin, shipment.origin_province, shipment.origin_city_id)
     if not city or city["lat"] is None or city["lng"] is None:
         return None
     return city["lat"], city["lng"]
@@ -418,7 +413,7 @@ def route_estimate(shipment):
     if shipment.destination_lat is not None and shipment.destination_lng is not None:
         dest = (float(shipment.destination_lat), float(shipment.destination_lng))
     else:
-        city = lookup(shipment.destination)
+        city = lookup(shipment.destination, shipment.destination_province, shipment.destination_city_id)
         dest = (city["lat"], city["lng"]) if city and city["lat"] is not None and city["lng"] is not None else None
     if not origin or not dest:
         return None, None
@@ -429,9 +424,13 @@ def route_estimate(shipment):
 
 def available_market_shipments(user):
     return (
-        Shipment.objects.filter(status="approved", driver__isnull=True)
+        Shipment.objects.filter(
+            matching_shipments(getattr(user, "vehicle", None)),
+            status="approved",
+            driver__isnull=True,
+        )
         .exclude(passes__driver=user)
-        .exclude(offer_expires_at__lt=timezone.now())
+        .exclude(offer_expires_at__lte=timezone.now())
     )
 
 
@@ -452,8 +451,9 @@ def search_market(user, origin="", destination=""):
                 name = entry["name"]
                 names.update((name, name.replace("\u200c", ""), name.replace("\u200c", " ")))
             qs = qs.filter(
-                Q(**{f"{field}__in": names})
-                | Q(**{f"{field}__icontains": "استان " + province})
+                Q(**{f"{field}_province": province})
+                | Q(**{f"{field}_province": "", f"{field}__in": names})
+                | Q(**{f"{field}_province": "", f"{field}__icontains": "استان " + province})
             )
         else:
             qs = qs.filter(**{f"{field}__icontains": query})
@@ -485,9 +485,10 @@ def nearby_market(user, lat, lng, dest_province="", band=50):
         if distance > band:
             continue
         if dest_province:
-            dest_city = lookup(shipment.destination)
-            if province_name not in shipment.destination and not (
-                dest_city and dest_city["province"] == province_name
+            dest_city = lookup(shipment.destination, shipment.destination_province, shipment.destination_city_id)
+            actual_province = shipment.destination_province or (dest_city or {}).get("province", "")
+            if province_name != actual_province and (
+                shipment.destination_province or province_name not in shipment.destination
             ):
                 continue
         rows.append((distance, shipment))

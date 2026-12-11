@@ -23,6 +23,8 @@ from .models import (
     DriverPass,
     DriverProfile,
     Notification,
+    AdminPhoneLoginCode,
+    AdminPhoneLoginLimit,
     PhoneLoginCode,
     PhoneLoginLimit,
     Shipment,
@@ -518,8 +520,9 @@ def local_login_codes_enabled():
     return loopback_development() and settings.LOCAL_LOGIN_CODES
 
 
-def phone_login_limit(phone, now):
-    limit, _ = PhoneLoginLimit.objects.select_for_update().get_or_create(phone=phone)
+def phone_login_limit(phone, now, *, admin):
+    limits = AdminPhoneLoginLimit if admin else PhoneLoginLimit
+    limit, _ = limits.objects.select_for_update().get_or_create(phone=phone)
     if limit.locked_until and limit.locked_until > now:
         raise Throttled(
             wait=(limit.locked_until - now).total_seconds(),
@@ -551,7 +554,7 @@ def check_public_phone_role(user, role):
         )
 
 
-def request_phone_code(phone, role=None):
+def request_phone_code(phone, role=None, *, admin=False, recipients=None):
     phone = normalize_login_phone(phone)
     user = User.objects.filter(phone=phone).only("role", "is_active").first()
     role = role or (user.role if user else None)
@@ -572,52 +575,62 @@ def request_phone_code(phone, role=None):
 
     demo = settings.DEMO_ENABLED and loopback_development()
     code = LOCAL_PHONE_CODE if local else f"{secrets.randbelow(10000):04d}"
+    records = AdminPhoneLoginCode if admin else PhoneLoginCode
     with transaction.atomic():
         now = timezone.now()
-        phone_login_limit(phone, now)
-        codes = PhoneLoginCode.objects.filter(phone=phone).order_by("-created_at", "-pk")
+        phone_login_limit(phone, now, admin=admin)
+        codes = records.objects.filter(phone=phone).order_by("-created_at", "-pk")
         latest = codes.first()
         if latest and latest.expires_at > now:
             return LOCAL_PHONE_CODE if local else None, ceil((latest.expires_at - now).total_seconds())
         recent = list(codes.filter(created_at__gte=now - timedelta(minutes=10))[:5])
         if len(recent) == 5:
             raise Throttled(wait=(recent[-1].created_at + timedelta(minutes=10) - now).total_seconds())
-        record = PhoneLoginCode.objects.create(
+        record = records.objects.create(
             phone=phone,
-            code_hash=_hash(f"{role}:{code}"),
+            code_hash=phone_code_hash(role, code, admin=admin),
             expires_at=now + timedelta(seconds=PHONE_CODE_LIFETIME),
         )
 
     if not local and not demo:
         from .sms import send_pattern_sms
 
-        if not send_pattern_sms(phone, code).get("sent"):
-            PhoneLoginCode.objects.filter(pk=record.pk).update(expires_at=timezone.now())
+        outcomes = [send_pattern_sms(recipient, code) for recipient in (recipients or (phone,))]
+        if not all(outcome.get("sent") for outcome in outcomes):
+            records.objects.filter(pk=record.pk).update(expires_at=timezone.now())
             raise ValidationError("ارسال پیامک انجام نشد. کمی بعد دوباره تلاش کنید.")
+    if admin:
+        records.objects.filter(pk=record.pk).update(delivered=True)
     return (code if local or demo else None), max(0, ceil((record.expires_at - timezone.now()).total_seconds()))
 
 
-def verify_phone_code(phone, code, role=None, *, allow_create=False):
+def phone_code_hash(role, code, *, admin):
+    value = f"{role}:{code}"
+    return _hash(f"django-admin:{value}" if admin else value)
+
+
+def verify_phone_code(phone, code, role=None, *, allow_create=False, admin=False):
     phone = normalize_login_phone(phone)
     code = str(code or "").strip().translate(
         str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
     )
     lock_minutes = None
+    records = AdminPhoneLoginCode if admin else PhoneLoginCode
     with transaction.atomic():
         now = timezone.now()
-        limit = phone_login_limit(phone, now)
+        limit = phone_login_limit(phone, now, admin=admin)
         user = User.objects.filter(phone=phone).first()
         role = role or (user.role if user else None)
         check_public_phone_role(user, role)
         record = (
-            PhoneLoginCode.objects.select_for_update()
+            records.objects.select_for_update()
             .filter(phone=phone)
             .order_by("-created_at", "-pk")
             .first()
         )
-        if not record or record.expires_at <= now or record.attempts >= 5:
+        if not record or record.expires_at <= now or record.attempts >= 5 or (admin and not record.delivered):
             raise PhoneCodeExpired()
-        if secrets.compare_digest(record.code_hash, _hash(f"{role}:{code}")):
+        if secrets.compare_digest(record.code_hash, phone_code_hash(role, code, admin=admin)):
             if user is None and allow_create and role in PUBLIC_PHONE_ROLES:
                 user, created = User.objects.get_or_create(
                     phone=phone,

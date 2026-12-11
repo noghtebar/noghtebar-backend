@@ -1,12 +1,12 @@
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import call, patch
 import pyotp
 from django.conf import settings
 from django.test import TestCase, Client, override_settings
 from django.core.cache import cache
 from django.urls import reverse
 from django.utils import timezone
-from logistics.models import User, Shipment, AuditLog, Article, Lead, AccountSecurity
+from logistics.models import AdminPhoneLoginCode, User, Shipment, AuditLog, Article, Lead, AccountSecurity
 from logistics.security import decrypt
 
 
@@ -183,6 +183,60 @@ class DjangoOperationsTests(TestCase):
             response = self.client.post(path, data)
             self.assertEqual(response.status_code, 200)
         return send.call_args.args[1]
+
+    @override_settings(
+        DJANGO_ADMIN_SHARED_SMS_USERNAME="staff",
+        DJANGO_ADMIN_SHARED_SMS_RECIPIENTS=("09120008771", "09120008772"),
+    )
+    @patch("logistics.sms.send_pattern_sms", return_value={"sent": True})
+    @patch("logistics.driver_flow.secrets.randbelow", side_effect=[5432, 6789])
+    def test_shared_admin_sms_preserves_existing_phone_ownership_and_admin_checks(self, random_code, send):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.client.logout()
+        login_url = reverse("admin:login")
+        primary, alternate = settings.DJANGO_ADMIN_SHARED_SMS_RECIPIENTS
+        second_owner = User.objects.create_user(username="second-owner", role="owner", phone=alternate)
+        credentials = {"username": self.operator.username, "password": "StrongTest!2026", "phone": alternate}
+        send_request = {**credentials, "send_sms": "1"}
+
+        bad_password = self.client.post(login_url, {**send_request, "password": "wrong"})
+        send.assert_not_called()
+        good_password = self.client.post(login_url, send_request)
+        self.assertEqual(good_password.context["sms_notice"], bad_password.context["sms_notice"])
+        self.assertEqual(send.call_args_list, [call(primary, "5432"), call(alternate, "5432")])
+        self.assertNotContains(good_password, credentials["password"])
+
+        portal_request = {"phone": primary, "role": "owner"}
+        self.assertEqual(self.client.post("/api/auth/otp/request/", portal_request).status_code, 200)
+        self.assertEqual(send.call_args, call(primary, "6789"))
+        self.assertNotEqual(
+            self.client.post("/api/auth/otp/verify/", {**portal_request, "code": "5432"}).status_code, 200,
+        )
+        self.assertEqual(self.client.post(login_url, {**credentials, "sms_code": "6789"}).status_code, 200)
+        self.assertEqual(self.client.post(login_url, {**credentials, "sms_code": "5432"}).status_code, 302)
+        self.client.logout()
+        self.assertEqual(self.client.post(login_url, {**credentials, "sms_code": "5432"}).status_code, 200)
+        self.assertEqual(
+            self.client.post("/api/auth/otp/verify/", {**portal_request, "code": "6789"}).status_code, 200,
+        )
+        self.assertEqual(User.objects.get(phone=primary), self.owner)
+        self.assertEqual(User.objects.get(phone=alternate), second_owner)
+
+    @override_settings(
+        DJANGO_ADMIN_SHARED_SMS_USERNAME="staff",
+        DJANGO_ADMIN_SHARED_SMS_RECIPIENTS=("09120008771", "09120008772"),
+    )
+    @patch("logistics.sms.send_pattern_sms", side_effect=[{"sent": True}, {"sent": False}])
+    def test_shared_admin_sms_rejects_code_when_either_send_fails(self, send):
+        self.client.logout()
+        login_url = reverse("admin:login")
+        credentials = {"username": self.operator.username, "password": "StrongTest!2026", "phone": self.owner.phone}
+        self.assertEqual(self.client.post(login_url, {**credentials, "send_sms": "1"}).status_code, 200)
+        code = send.call_args.args[1]
+        self.assertEqual(send.call_count, 2)
+        self.assertFalse(AdminPhoneLoginCode.objects.get(phone=self.operator.phone).delivered)
+        self.assertEqual(self.client.post(login_url, {**credentials, "sms_code": code}).status_code, 200)
 
     @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=True, SITE_PUBLIC_URL="http://127.0.0.1:3005")
     @patch("logistics.sms.send_pattern_sms")

@@ -5,6 +5,7 @@ from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.admin.forms import AdminAuthenticationForm
+from django.contrib.auth import authenticate
 from django.contrib.auth.decorators import login_not_required
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
@@ -52,6 +53,13 @@ OPERATION_ACTIONS = {
 }
 
 
+def can_log_in_to_admin(user):
+    return (
+        user is not None and user.is_active and user.is_staff
+        and (user.role == User.Role.OPERATOR or user.is_superuser)
+    )
+
+
 def operation_url(model_name, pk):
     return reverse("admin:alamut_operations") + "?" + urlencode({
         "section": model_name, "record": pk,
@@ -83,10 +91,15 @@ class OperatorLoginForm(AdminAuthenticationForm):
         from .driver_flow import normalize_phone, verify_phone_code
         from .security import verify_login
 
-        if normalize_phone(self.cleaned_data.get("phone")) != user.phone:
+        shared = user.username == settings.DJANGO_ADMIN_SHARED_SMS_USERNAME
+        login_numbers = settings.DJANGO_ADMIN_SHARED_SMS_RECIPIENTS if shared else (user.phone,)
+        if normalize_phone(self.cleaned_data.get("phone")) not in login_numbers:
             raise forms.ValidationError("شماره موبایل ثبت‌شدهٔ حساب را وارد کنید.")
         try:
-            verify_phone_code(user.phone, self.cleaned_data.get("sms_code"), user.role)
+            verify_phone_code(
+                user.phone, self.cleaned_data.get("sms_code"), user.role,
+                admin=shared,
+            )
             verify_login(user, self.cleaned_data.get("code", ""))
         except APIException as error:
             detail = error.detail[0] if isinstance(error.detail, list) else error.detail
@@ -145,25 +158,41 @@ class AlamutAdminSite(admin.AdminSite):
             from .driver_flow import normalize_login_phone, request_phone_code
 
             phone = request.POST.get("phone", "")
+            username = request.POST.get("username", "").strip()
+            shared_username = settings.DJANGO_ADMIN_SHARED_SMS_USERNAME
+            shared_recipients = settings.DJANGO_ADMIN_SHARED_SMS_RECIPIENTS
+            shared = bool(shared_username and username == shared_username)
             notice = "اگر شماره برای ورود به مدیریت مجاز باشد، کد ورود صادر می‌شود."
             code = None
             try:
                 phone = normalize_login_phone(phone)
-                user = User.objects.filter(phone=phone, is_active=True, is_staff=True).first()
-                if user and (user.role == User.Role.OPERATOR or user.is_superuser):
-                    result = request_phone_code(phone, user.role)
-                    if result:
-                        code, _ = result
+                if shared:
+                    notice = "در صورت درستی اطلاعات ورود، کد به شماره‌های ثبت‌شدهٔ حساب ارسال می‌شود."
+                    if phone in shared_recipients:
+                        user = authenticate(request, username=username, password=request.POST.get("password", ""))
+                        if can_log_in_to_admin(user):
+                            result = request_phone_code(
+                                user.phone, user.role, admin=True, recipients=shared_recipients,
+                            )
+                            if result:
+                                code, _ = result
+                else:
+                    user = User.objects.filter(phone=phone, is_active=True, is_staff=True).first()
+                    if can_log_in_to_admin(user) and user.username != shared_username:
+                        result = request_phone_code(phone, user.role)
+                        if result:
+                            code, _ = result
             except APIException as error:
-                detail = error.detail[0] if isinstance(error.detail, list) else error.detail
-                notice = str(detail)
+                if not shared:
+                    detail = error.detail[0] if isinstance(error.detail, list) else error.detail
+                    notice = str(detail)
             request.current_app = self.name
             return TemplateResponse(request, self.login_template, {
                 **self.each_context(request),
                 "title": "ورود به مدیریت",
                 "app_path": request.get_full_path(),
                 "next": request.POST.get("next") or reverse("admin:index", current_app=self.name),
-                "form": self.login_form(request, initial={"phone": phone}),
+                "form": self.login_form(request, initial={"phone": phone, "username": username}),
                 "sms_notice": notice,
                 "development_sms_code": code,
             })

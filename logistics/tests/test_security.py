@@ -60,11 +60,20 @@ class SecurityTests(TestCase):
         token = self.client.get("/api/auth/csrf/").data["csrfToken"]
 
         def login(code):
+            with patch("logistics.sms.send_pattern_sms", return_value={"sent": True}) as send:
+                started = self.client.post(
+                    "/api/auth/otp/request/", {"phone": self.user.phone, "role": self.user.role},
+                    format="json", HTTP_X_CSRFTOKEN=token,
+                )
+                self.assertEqual(started.status_code, 200, started.data)
+            sms_code = started.data.get("demo_code") or send.call_args.args[1]
             return self.client.post(
                 "/api/auth/login/",
                 {
                     "username": self.user.username,
                     "password": "CurrentSecurity!2026",
+                    "phone": self.user.phone,
+                    "sms_code": sms_code,
                     "code": code,
                 },
                 format="json",

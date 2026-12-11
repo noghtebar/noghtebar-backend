@@ -59,6 +59,11 @@ class User(AbstractUser):
     def __str__(self):
         return self.get_full_name() or self.username
 
+    @property
+    def profile_photo(self):
+        profile = getattr(self, "driver_profile", None) if self.role == self.Role.DRIVER else None
+        return (profile.avatar if profile else None) or self.avatar
+
     class Meta(AbstractUser.Meta):
         verbose_name = "کاربر"
         verbose_name_plural = "کاربران"

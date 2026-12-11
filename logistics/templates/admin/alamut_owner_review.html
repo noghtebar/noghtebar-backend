@@ -2,7 +2,7 @@
 {% block breadcrumbs %}
 <nav class="breadcrumbs" aria-label="مسیر صفحه">
     <a href="{% url 'admin:index' %}">پیشخوان</a> ›
-    <a href="{% url 'admin:logistics_owneridentity_changelist' %}">احراز هویت صاحب بار</a> ›
+    <a href="{% url 'admin:logistics_owneridentity_changelist' %}">مدارک صاحب بار</a> ›
     {{ owner }}
 </nav>
 {% endblock %}
@@ -11,29 +11,35 @@
 <div class="alamut-review">
     <div class="alamut-review-summary">
         <span class="alamut-status" data-status="{{ identity.status }}">{{ identity.get_status_display }}</span>
-        <span>{{ identity.get_id_type_display }}</span>
+        <span>زمان پرونده <time data-jalali datetime="{{ identity.updated_at|date:'c' }}">{{ identity.updated_at }}</time></span>
     </div>
     {% if identity.note %}<p class="alamut-callout">{{ identity.note }}</p>{% endif %}
     <section class="alamut-card">
-        <h2>اطلاعات هویتی</h2>
+        <h2>مشخصات صاحب بار</h2>
+        {% include "admin/alamut_case_profile_photo.html" %}
         <dl class="alamut-details">
             <dt>نام و نام خانوادگی</dt><dd>{{ owner.get_full_name|default:"—" }}</dd>
             <dt>همراه</dt><dd><bdi>{{ owner.phone }}</bdi></dd>
+            {% if owner.email %}<dt>ایمیل</dt><dd><bdi>{{ owner.email }}</bdi></dd>{% endif %}
             <dt>کد ملی</dt><dd><bdi>{{ owner.national_id|default:"—" }}</bdi></dd>
             <dt>کد پستی</dt><dd><bdi>{{ owner.postal_code|default:"—" }}</bdi></dd>
             {% if owner.company %}<dt>شرکت</dt><dd>{{ owner.company }}</dd>{% endif %}
         </dl>
     </section>
-    <section class="alamut-card">
-        <h2>تصاویر مدارک</h2>
-        <div class="alamut-documents">
-            {% for file in files %}
-            <div class="alamut-document">
-                <h3>{{ file.get_slot_display }}</h3>
-                <a class="alamut-download" href="{% url 'owner-kyc-download' file.pk %}?preview=1" target="_blank" rel="noopener">پیش‌نمایش تصویر</a>
-            </div>
-            {% empty %}
-            <p>تصویری بارگذاری نشده است.</p>
+    <section class="alamut-card" aria-labelledby="owner-documents-title">
+        <h2 id="owner-documents-title">مدارک احراز هویت</h2>
+        <p>نوع مدرک {{ identity.get_id_type_display }}</p>
+        <div class="alamut-review-grid">
+            {% for item in documents %}
+            <section class="alamut-document-group">
+                <h3>{{ item.label }}</h3>
+                {% if item.file %}
+                <img class="alamut-attachment-image" src="{% url 'owner-kyc-download' item.file.pk %}?preview=1" alt="پیش‌نمایش تصویر {{ item.label }}" loading="lazy">
+                <a class="alamut-download" href="{% url 'owner-kyc-download' item.file.pk %}">دانلود تصویر</a>
+                {% else %}
+                <span class="alamut-status" data-status="rejected">بارگذاری نشده</span>
+                {% endif %}
+            </section>
             {% endfor %}
         </div>
     </section>
@@ -41,6 +47,7 @@
     <form method="post" class="alamut-card">
         {% csrf_token %}
         <input type="hidden" name="submission" value="{{ submission }}">
+        <h2>نتیجهٔ نهایی پرونده</h2>
         <div class="alamut-decision">
             <label>نتیجهٔ بررسی
                 <select name="status" required>

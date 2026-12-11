@@ -184,6 +184,11 @@ class OperationsTests(TestCase):
 
     def test_admin_reviews_driver_and_downloads_private_documents(self):
         client, profile, url = self.driver_review_page()
+        list_url = reverse("admin:logistics_driverprofile_changelist")
+        listing = client.get(list_url)
+        self.assertEqual(listing.context["cl"].list_display, ("person_name", "status", "case_time"))
+        self.assertContains(listing, url)
+        self.assertRedirects(client.get(reverse("admin:logistics_drivercredential_changelist")), list_url)
         page = client.get(url)
         for text in ["مشخصات راننده", "مدارک بارگذاری‌شده", "تأیید پرونده", "رد پرونده", "alamut/admin/admin.css"]:
             self.assertContains(page, text)

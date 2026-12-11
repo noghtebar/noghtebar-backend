@@ -1,8 +1,10 @@
 {% extends "admin/base.html" %}
 {% load static %}
 {% block title %}{% if subtitle %}{{ subtitle }} | {% endif %}{{ title }} | مدیریت نقطه بار{% endblock %}
-{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'alamut/admin/admin.css' %}?v=4">{% endblock %}
-{% block extrahead %}{{ block.super }}<script src="{% static 'alamut/admin/localized-digits.js' %}" defer></script>
+{% block extrastyle %}{{ block.super }}<link rel="stylesheet" href="{% static 'alamut/admin/admin.css' %}?v=8">{% endblock %}
+{% block extrahead %}{{ block.super }}
+{% if has_permission %}<script src="{% static 'alamut/admin/jalali-vendor.js' %}" defer></script>{% endif %}
+<script src="{% static 'alamut/admin/localized-digits.js' %}?v=2" defer></script>
 {% if support_phone %}<script src="{% static 'alamut/admin/support-contact.js' %}" defer></script>{% endif %}
 {% if has_permission %}<script src="{% static 'alamut/admin/confirm-logout.js' %}" defer></script>{% endif %}{% endblock %}
 {% block branding %}
@@ -13,6 +15,25 @@
     </a>
 </div>
 {% if user.is_anonymous %}{% include "admin/color_theme_toggle.html" %}{% endif %}
+{% endblock %}
+
+{% block userlinks %}
+{% if site_url %}<a href="{{ site_url }}">مشاهدهٔ سایت</a> /{% endif %}
+{% if user.has_usable_password %}<a href="{% url 'admin:password_change' %}">تغییر رمز عبور</a> /{% endif %}
+<form id="logout-form" method="post" action="{% url 'admin:logout' %}">
+    {% csrf_token %}
+    <button type="submit">خروج از حساب</button>
+</form>
+{% if user.is_superuser or 'monitoring' in user.capabilities %}
+<a href="{% url 'admin:alamut_delivery' %}" aria-label="وضعیت تحویل اعلان‌ها" title="وضعیت تحویل اعلان‌ها">
+    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"
+         fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+         stroke-linejoin="round" aria-hidden="true">
+        <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/>
+    </svg>
+</a>
+{% endif %}
+{% include "admin/color_theme_toggle.html" %}
 {% endblock %}
 
 {% block footer %}

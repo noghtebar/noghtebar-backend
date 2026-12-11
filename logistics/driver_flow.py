@@ -496,6 +496,7 @@ def nearby_market(user, lat, lng, dest_province="", band=50):
 
 
 PUBLIC_PHONE_ROLES = (User.Role.OWNER, User.Role.DRIVER)
+STAFF_PHONE_ROLES = (User.Role.INSPECTOR, User.Role.OPERATOR)
 PHONE_CODE_LIFETIME = 120
 PHONE_LOCK_MINUTES = (15, 30, 60, 120)
 LOCAL_PHONE_CODE = "1234"
@@ -535,19 +536,40 @@ def normalize_login_phone(phone):
     return phone
 
 
+def check_public_phone_role(user, role):
+    if (
+        user
+        and user.is_active
+        and user.role in PUBLIC_PHONE_ROLES
+        and role in PUBLIC_PHONE_ROLES
+        and role != user.role
+    ):
+        panel = user.get_role_display()
+        raise PermissionDenied(
+            f"این شماره در پنل {panel} ثبت شده است. برای ورود، پنل {panel} را انتخاب کنید.",
+            code="phone_panel_mismatch",
+        )
+
+
 def request_phone_code(phone, role=None):
     phone = normalize_login_phone(phone)
     user = User.objects.filter(phone=phone).only("role", "is_active").first()
     role = role or (user.role if user else None)
+    check_public_phone_role(user, role)
+    local = local_login_codes_enabled()
+    if local and role in STAFF_PHONE_ROLES and (
+        not user or not user.is_active or role != user.role
+    ):
+        raise PermissionDenied(
+            f"این شماره برای پنل {User.Role(role).label} حساب فعال ندارد. شمارهٔ یک حساب ثبت‌شدهٔ همین پنل را وارد کنید.",
+            code="local_staff_account_required",
+        )
     if user:
         if not user.is_active or role != user.role:
-            return None
-        if role == User.Role.OPERATOR and not local_login_codes_enabled():
             return None
     elif role not in PUBLIC_PHONE_ROLES:
         return None
 
-    local = local_login_codes_enabled()
     demo = settings.DEMO_ENABLED and loopback_development()
     code = LOCAL_PHONE_CODE if local else f"{secrets.randbelow(10000):04d}"
     with transaction.atomic():
@@ -584,6 +606,9 @@ def verify_phone_code(phone, code, role=None, *, allow_create=False):
     with transaction.atomic():
         now = timezone.now()
         limit = phone_login_limit(phone, now)
+        user = User.objects.filter(phone=phone).first()
+        role = role or (user.role if user else None)
+        check_public_phone_role(user, role)
         record = (
             PhoneLoginCode.objects.select_for_update()
             .filter(phone=phone)
@@ -592,10 +617,6 @@ def verify_phone_code(phone, code, role=None, *, allow_create=False):
         )
         if not record or record.expires_at <= now or record.attempts >= 5:
             raise PhoneCodeExpired()
-        user = User.objects.filter(phone=phone).first()
-        role = role or (user.role if user else None)
-        if role == User.Role.OPERATOR and not local_login_codes_enabled():
-            raise PermissionDenied("این پنل از ورود پیامکی استفاده نمی‌کند.")
         if secrets.compare_digest(record.code_hash, _hash(f"{role}:{code}")):
             if user is None and allow_create and role in PUBLIC_PHONE_ROLES:
                 user, created = User.objects.get_or_create(

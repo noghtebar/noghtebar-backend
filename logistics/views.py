@@ -40,6 +40,7 @@ from .inspector_flow import (
 from .driver_flow import (
     conversation_messages,
     PUBLIC_PHONE_ROLES,
+    STAFF_PHONE_ROLES,
     PHONE_CODE_LIFETIME,
     accept_shipment,
     available_market_shipments,
@@ -126,6 +127,11 @@ class LoginView(APIView):
             )
         if user.role in PUBLIC_PHONE_ROLES:
             raise PermissionDenied("برای ورود به این پنل از کد پیامکی استفاده کنید.")
+        from .driver_flow import normalize_phone
+
+        if normalize_phone(request.data.get("phone")) != user.phone:
+            raise ValidationError("شماره موبایل ثبت‌شدهٔ حساب را وارد کنید.")
+        verify_phone_code(user.phone, request.data.get("sms_code"), user.role)
         from .security import verify_login
 
         verify_login(user, data.validated_data.get("code", ""))
@@ -1450,9 +1456,7 @@ def dashboard(request):
 def phone_role(request, default=None):
     portal = getattr(request, "portal_role", None)
     role = request.data.get("role") or portal or default
-    allowed_roles = (*PUBLIC_PHONE_ROLES, User.Role.INSPECTOR)
-    if local_login_codes_enabled():
-        allowed_roles += (User.Role.OPERATOR,)
+    allowed_roles = (*PUBLIC_PHONE_ROLES, *STAFF_PHONE_ROLES)
     if role and role not in allowed_roles:
         raise PermissionDenied("این پنل از ورود پیامکی استفاده نمی‌کند.")
     if portal and role != portal:
@@ -1498,6 +1502,10 @@ class OtpVerifyView(APIView):
         if user.role not in PUBLIC_PHONE_ROLES:
             from .security import verify_login
 
+            if user.role == User.Role.OPERATOR and not local_login_codes_enabled():
+                password = request.data.get("password")
+                if not isinstance(password, str) or not user.check_password(password):
+                    raise ValidationError("رمز عبور صحیح نیست. دوباره کد بگیرید.")
             verify_login(user, request.data.get("mfa", ""))
         login(request, user)
         remember = request.data.get("remember") in [True, "true", "1", 1]

@@ -2,14 +2,17 @@ from django import forms
 from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db.models.functions import Coalesce
+from django.http import FileResponse, Http404
 from django.shortcuts import redirect
 from django.template.response import TemplateResponse
-from django.urls import reverse
+from django.urls import path, reverse
+from django.views.decorators.http import require_safe
 from django.utils import timezone
 from django.utils.html import format_html
 from .admin_site import OPERATION_MODELS, call_api, operation_url, review_payload
 from rest_framework.exceptions import ValidationError as ReviewValidationError
-from .operations import required_credentials, driver_position, review_single_credential
+from .operations import IDENTITY_PAIRS, required_credentials, driver_position, review_single_credential
 from .services import audit
 from .models import *
 
@@ -53,14 +56,71 @@ class CapabilityAdmin(admin.ModelAdmin):
         return super().render_change_form(request, context, **kwargs)
 
 
-@admin.register(DriverProfile)
-class DriverProfileAdmin(CapabilityAdmin):
+class DossierAdmin(CapabilityAdmin):
     capability = "verification"
-    list_display = ("user", "status", "submitted_at", "reviewed_by", "updated_at")
+    list_display = ("person_name", "status", "case_time")
     list_filter = ("status",)
-    list_select_related = ("user", "reviewed_by")
+    list_select_related = ("user",)
     list_per_page = 50
+
+    @admin.display(description="نام و نام خانوادگی", ordering="user__last_name")
+    def person_name(self, case):
+        return str(case.user)
+
+    def submission_time(self, case):
+        return case.updated_at
+
+    @admin.display(description="زمان پرونده", ordering="updated_at")
+    def case_time(self, case):
+        stamp = timezone.localtime(self.submission_time(case))
+        return format_html('<time data-jalali datetime="{}">{}</time>', stamp.isoformat(), stamp.strftime("%Y/%m/%d %H:%M"))
+
+    @property
+    def photo_url_name(self):
+        return f"{self.model._meta.app_label}_{self.model._meta.model_name}_photo"
+
+    def get_urls(self):
+        return [
+            path("<int:object_id>/profile-photo/", self.admin_site.admin_view(require_safe(self.profile_photo)), name=self.photo_url_name),
+        ] + super().get_urls()
+
+    def profile_photo_url(self, case):
+        return reverse(f"admin:{self.photo_url_name}", args=[case.pk]) if case.user.profile_photo else ""
+
+    def profile_photo(self, request, object_id):
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        case = self.get_object(request, str(object_id))
+        photo = case.user.profile_photo if case else None
+        if not photo:
+            raise Http404
+        mime_type = {
+            "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp",
+        }.get(photo.name.rsplit(".", 1)[-1].lower())
+        try:
+            return FileResponse(
+                photo.open("rb"),
+                as_attachment=not mime_type or request.GET.get("download") == "1",
+                content_type=mime_type or "application/octet-stream",
+            )
+        except FileNotFoundError as error:
+            raise Http404 from error
+
+
+@admin.register(DriverProfile)
+class DriverProfileAdmin(DossierAdmin):
+    list_select_related = ("user", "reviewed_by")
     ordering = ("-submitted_at", "-pk")
+    vehicle_spec_labels = {
+        "weight": "وزن قابل بارگیری",
+        "length": "طول اتاق",
+        "width": "عرض اتاق",
+        "roomHeight": "ارتفاع اتاق",
+        "edgeHeight": "ارتفاع لبهٔ اتاق",
+        "groundHeight": "ارتفاع از زمین",
+        "floor": "کف اتاق",
+        "feature": "ویژگی اتاق",
+    }
     search_fields = (
         "user__first_name",
         "user__last_name",
@@ -68,6 +128,13 @@ class DriverProfileAdmin(CapabilityAdmin):
         "user__username",
         "national_id",
     )
+
+    def submission_time(self, case):
+        return case.submitted_at or case.updated_at
+
+    @admin.display(description="زمان پرونده", ordering=Coalesce("submitted_at", "updated_at"))
+    def case_time(self, case):
+        return super().case_time(case)
 
     def change_view(self, request, object_id, form_url="", extra_context=None):
         profile = self.get_object(request, object_id)
@@ -106,19 +173,26 @@ class DriverProfileAdmin(CapabilityAdmin):
 
         driver = profile.user
         vehicle = getattr(driver, "vehicle", None)
+        specs = vehicle.specs if vehicle and isinstance(vehicle.specs, dict) else {}
         uploaded = {document.kind: document for document in driver.credentials.all()}
         required = required_credentials(profile)
-        documents = [
-            {
+        identity_kinds = set().union(*IDENTITY_PAIRS)
+        document_groups = (
+            {"id": "identity", "title": "مدارک احراز هویت", "items": []},
+            {"id": "driving", "title": "مدارک رانندگی و خودرو", "items": []},
+        )
+        for kind, label in DriverCredential.KINDS:
+            document = uploaded.get(kind)
+            if not document and kind not in required:
+                continue
+            group = document_groups[0 if kind in identity_kinds else 1]
+            group["items"].append({
                 "label": label,
                 "required": kind in required,
                 "file": document,
                 "decision": form.get(f"document_{document.pk}") if document else "",
                 "reason": form.get(f"reason_{document.pk}", "") if document else "",
-            }
-            for kind, label in DriverCredential.KINDS
-            if (document := uploaded.get(kind)) or kind in required
-        ]
+            })
         return TemplateResponse(
             request,
             "admin/alamut_driver_review.html",
@@ -129,7 +203,9 @@ class DriverProfileAdmin(CapabilityAdmin):
                 "profile": profile,
                 "driver": driver,
                 "vehicle": vehicle,
-                "documents": documents,
+                "vehicle_specs": [(label, specs[key]) for key, label in self.vehicle_spec_labels.items() if specs.get(key)],
+                "document_groups": document_groups,
+                "profile_photo_url": self.profile_photo_url(profile),
                 "can_review": profile.status == "submitted",
                 "submission": profile.submitted_at.isoformat() if profile.submitted_at else "",
                 "decision": form.get("status", ""),
@@ -146,6 +222,15 @@ class DriverCredentialAdmin(CapabilityAdmin):
     list_filter = ("kind", "status")
     list_select_related = ("driver",)
     search_fields = ("driver__first_name", "driver__last_name", "driver__phone")
+
+    def has_module_permission(self, request):
+        return False
+
+    def changelist_view(self, request, extra_context=None):
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        return redirect("admin:logistics_driverprofile_changelist")
+
     def change_view(self, request, object_id, form_url="", extra_context=None):
         if not self.has_view_permission(request):
             raise PermissionDenied
@@ -340,7 +425,6 @@ for model in [
     ComplaintPhoto,
     ShipmentRating,
     ShipmentMessage,
-    OwnerKycFile,
 ]:
     admin.site.register(
         model,
@@ -493,12 +577,15 @@ class ArticleAdmin(EditableCapabilityAdmin):
 
 
 @admin.register(OwnerIdentity)
-class OwnerIdentityAdmin(CapabilityAdmin):
-    capability = "verification"
-    list_display = ("user", "id_type", "status", "updated_at")
-    list_filter = ("status", "id_type")
-    list_select_related = ("user",)
-    search_fields = ("user__first_name", "user__last_name", "user__phone", "user__national_id")
+class OwnerIdentityAdmin(DossierAdmin):
+    ordering = ("-updated_at", "-pk")
+    search_fields = ("user__first_name", "user__last_name", "user__phone", "user__username", "user__national_id")
+
+    def changelist_view(self, request, extra_context=None):
+        return super().changelist_view(request, {
+            "title": "پروندهٔ صاحب بار را برای مشاهده انتخاب کنید",
+            **(extra_context or {}),
+        })
 
     def change_view(self, request, object_id, form_url="", extra_context=None):
         if not self.has_view_permission(request):
@@ -522,15 +609,42 @@ class OwnerIdentityAdmin(CapabilityAdmin):
 
         from .serializers import OwnerIdentitySerializer
 
-        files = list(identity.files.all())
+        files = {file.slot: file for file in identity.files.all()}
+        document_label = identity.get_id_type_display()
+        documents = (
+            {"label": document_label, "file": files.get(OwnerKycFile.Slot.DOCUMENT)},
+            {"label": f"سلفی با {document_label}", "file": files.get(OwnerKycFile.Slot.SELFIE)},
+        )
         return TemplateResponse(request, "admin/alamut_owner_review.html", {
             **self.admin_site.each_context(request),
             **(extra_context or {}),
             "opts": self.model._meta,
-            "title": "احراز هویت صاحب بار",
+            "title": f"پروندهٔ {identity.user}",
             "identity": identity,
             "owner": identity.user,
-            "files": files,
+            "documents": documents,
+            "profile_photo_url": self.profile_photo_url(identity),
             "can_review": identity.status == "pending" and len(files) == 2,
             "submission": OwnerIdentitySerializer(identity).data["updated_at"],
         })
+
+
+@admin.register(OwnerKycFile)
+class OwnerKycFileAdmin(CapabilityAdmin):
+    capability = "verification"
+
+    def has_module_permission(self, request):
+        return False
+
+    def changelist_view(self, request, extra_context=None):
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        return redirect("admin:logistics_owneridentity_changelist")
+
+    def change_view(self, request, object_id, form_url="", extra_context=None):
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        file = self.get_object(request, object_id)
+        if file is None:
+            return super().change_view(request, object_id, form_url, extra_context)
+        return redirect("admin:logistics_owneridentity_change", file.identity_id)

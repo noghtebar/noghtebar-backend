@@ -11,16 +11,23 @@
 <div class="alamut-review">
     <div class="alamut-review-summary">
         <span class="alamut-status" data-status="{{ profile.status }}">{{ profile.get_status_display }}</span>
-        <span>زمان ارسال: {{ profile.submitted_at|default_if_none:"—" }}</span>
+        <span>زمان پرونده
+            {% with stamp=profile.submitted_at|default_if_none:profile.updated_at %}
+                <time data-jalali datetime="{{ stamp|date:'c' }}">{{ stamp }}</time>
+            {% endwith %}
+        </span>
         {% if profile.reviewed_by %}<span>بررسی‌کننده: {{ profile.reviewed_by }}</span>{% endif %}
     </div>
     {% if profile.review_note %}<p class="alamut-callout"><strong>یادداشت بررسی:</strong> {{ profile.review_note }}</p>{% endif %}
     <div class="alamut-review-grid">
         <section class="alamut-card">
             <h2>مشخصات راننده</h2>
+            {% include "admin/alamut_case_profile_photo.html" %}
             <dl class="alamut-details">
                 <dt>نام و نام خانوادگی</dt><dd>{{ driver }}</dd>
                 <dt>شمارهٔ همراه</dt><dd><bdi>{{ driver.phone|default:"—" }}</bdi></dd>
+                {% if driver.email %}<dt>ایمیل</dt><dd><bdi>{{ driver.email }}</bdi></dd>{% endif %}
+                {% if driver.company %}<dt>شرکت</dt><dd>{{ driver.company }}</dd>{% endif %}
                 <dt>کد ملی</dt><dd><bdi>{{ profile.national_id|default:"—" }}</bdi></dd>
                 <dt>تاریخ تولد</dt><dd>{{ profile.birth_date|default_if_none:"—" }}</dd>
                 <dt>نام فرد تماس اضطراری</dt><dd>{{ profile.emergency_name|default:"—" }}</dd>
@@ -37,30 +44,37 @@
                 <dt>شمارهٔ هوشمند</dt><dd><bdi>{{ vehicle.smart_card_number|default:"—" }}</bdi></dd>
                 <dt>پلاک</dt><dd><bdi>{{ vehicle.plate|default:"—" }}</bdi></dd>
                 <dt>ظرفیت (تن)</dt><dd>{{ vehicle.capacity|default_if_none:"—"|default:"—" }}</dd>
-                <dt>شمارهٔ گواهینامه</dt><dd><bdi>{{ vehicle.license_number|default:"—" }}</bdi></dd>
+                <dt>شمارهٔ گواهینامه</dt><dd><bdi>{% if profile.license_number %}{{ profile.license_number }}{% else %}{{ vehicle.license_number|default:"—" }}{% endif %}</bdi></dd>
                 <dt>پایان اعتبار گواهینامه</dt><dd>{{ profile.license_expiry|default_if_none:"—" }}</dd>
                 <dt>پایان اعتبار بیمه‌نامه</dt><dd>{{ profile.insurance_expiry|default_if_none:"—" }}</dd>
+                {% for label, value in vehicle_specs %}
+                <dt>{{ label }}</dt><dd>{{ value }}</dd>
+                {% endfor %}
             </dl>
         </section>
     </div>
     <form method="post">
         {% csrf_token %}
         {% if can_review %}<input type="hidden" name="submission" value="{{ submission }}">{% endif %}
-        <section class="alamut-card">
-            <h2>مدارک بارگذاری‌شده</h2>
+        <section class="alamut-card" aria-labelledby="driver-documents-title">
+            <h2 id="driver-documents-title">مدارک بارگذاری‌شده</h2>
             {% if can_review %}<p class="alamut-help">فایل هر مدرک را بررسی کنید. برای تأیید پرونده، همهٔ مدارک الزامی باید تأیید شده باشند. اگر مدرکی را رد می‌کنید، دلیل آن را وارد کنید.</p>{% endif %}
-            <div class="alamut-documents">
-                {% for item in documents %}
+            {% for group in document_groups %}
+            <section class="alamut-document-group" aria-labelledby="driver-{{ group.id }}-title">
+                <h3 id="driver-{{ group.id }}-title">{{ group.title }}</h3>
+                {% for item in group.items %}
                 <div class="alamut-document">
                     <div>
-                        <h3>{{ item.label }}{% if item.required %} <small>الزامی</small>{% endif %}</h3>
+                        <h4>{{ item.label }}{% if item.required %} <small>الزامی</small>{% endif %}</h4>
                         {% if item.file %}
                             <span class="alamut-status" data-status="{{ item.file.status }}">{{ item.file.get_status_display }}</span>
                             <a class="alamut-download" href="{% url 'credential-download' item.file.pk %}">دانلود فایل</a>
                             <a class="alamut-download" href="{% url 'admin:logistics_drivercredential_change' item.file.pk %}">بررسی جداگانه</a>
-                            {% if profile.license_number %}
-                            <a class="alamut-download" href="{% url 'credential-download' item.file.pk %}?preview=1" target="_blank" rel="noopener">پیش‌نمایش تصویر</a>
+                            {% with extension=item.file.original_name|lower|slice:"-4:" %}
+                            {% if extension == ".jpg" or extension == ".png" or extension == "jpeg" or extension == "webp" %}
+                            <img class="alamut-attachment-image" src="{% url 'credential-download' item.file.pk %}?preview=1" alt="پیش‌نمایش تصویر {{ item.label }}" loading="lazy">
                             {% endif %}
+                            {% endwith %}
                             <div class="alamut-filename"><bdi>{{ item.file.original_name }}</bdi></div>
                             {% if item.file.note %}<p class="alamut-help">{{ item.file.note }}</p>{% endif %}
                         {% else %}
@@ -82,8 +96,11 @@
                     </div>
                     {% endif %}
                 </div>
+                {% empty %}
+                <p class="alamut-help">مدرکی در این بخش بارگذاری نشده است.</p>
                 {% endfor %}
-            </div>
+            </section>
+            {% endfor %}
         </section>
         {% if can_review %}
         <section class="alamut-card">

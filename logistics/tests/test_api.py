@@ -858,6 +858,12 @@ class FreightTests(TestCase):
         )
         self.assertEqual(selfie.status_code, 200, selfie.data)
         self.assertEqual(selfie.data["status"], "pending")
+        uploaded_avatar = self.client.post(
+            "/api/auth/avatar/",
+            {"file": SimpleUploadedFile("avatar.png", png, content_type="image/png")},
+            format="multipart",
+        )
+        self.assertEqual(uploaded_avatar.status_code, 200, uploaded_avatar.data)
         self.assertEqual(self.client.patch("/api/auth/me/", {"postal_code": "1230000400"}, format="json").status_code, 403)
         operator = self.users["operator"]
         operator.is_staff = True
@@ -866,9 +872,33 @@ class FreightTests(TestCase):
         admin_client = Client()
         admin_client.force_login(operator)
         review_url = f"/django-admin/logistics/owneridentity/{identity.pk}/change/"
+        list_url = "/django-admin/logistics/owneridentity/"
+        legacy_list = "/django-admin/logistics/ownerkycfile/"
+        listing = admin_client.get(list_url)
+        self.assertEqual(listing.context["cl"].list_display, ("person_name", "status", "case_time"))
+        self.assertContains(listing, review_url)
+        owner_links = [
+            item["admin_url"]
+            for app in listing.context["available_apps"]
+            for item in app["models"]
+            if item["name"] == "مدارک صاحب بار"
+        ]
+        self.assertEqual(owner_links, [list_url])
+        self.assertNotContains(listing, f'href="{legacy_list}"')
+        self.assertRedirects(admin_client.get(legacy_list), list_url)
+        for file in identity.files.all():
+            self.assertRedirects(admin_client.get(f"{legacy_list}{file.pk}/change/"), review_url)
         admin_page = admin_client.get(review_url)
         self.assertEqual(admin_page.status_code, 200)
         self.assertContains(admin_page, "پیش‌نمایش تصویر", count=2)
+        self.assertContains(admin_page, "سلفی با کارت ملی")
+        photo_url = f"/django-admin/logistics/owneridentity/{identity.pk}/profile-photo/"
+        self.assertContains(admin_page, photo_url)
+        photo = admin_client.get(photo_url + "?download=1")
+        self.assertEqual(photo.status_code, 200)
+        self.assertIn("attachment", photo["Content-Disposition"])
+        self.assertEqual(b"".join(photo.streaming_content), png)
+        self.assertEqual(Client().get(photo_url).status_code, 302)
         reviewed = admin_client.post(
             review_url, {"status": "approved", "note": "ok",
                          "submission": admin_page.context_data["submission"]},

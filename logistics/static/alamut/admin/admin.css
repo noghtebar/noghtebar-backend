@@ -75,6 +75,8 @@ html[data-theme="dark"] {
 .alamut-brand { display: inline-flex; align-items: center; gap: 10px; font-size: 1.25rem; font-weight: 700; }
 .alamut-mark { display: grid; place-items: center; min-width: 34px; min-height: 34px; border: 1px solid #82beb1; border-radius: 9px; line-height: 1; background: #24584e; }
 #user-tools { font-size: .875rem; text-transform: none; }
+.alamut-photo-gallery { display: flex; flex-wrap: wrap; gap: 12px; margin-block: 8px; }
+.alamut-attachment-image { display: block; max-width: min(100%, 360px); max-height: 240px; object-fit: contain; border-radius: 8px; margin-block: 8px; }
 div.breadcrumbs, nav.breadcrumbs { font-size: .875rem; line-height: 1.8; }
 #nav-sidebar { background: var(--alamut-card); }
 #nav-sidebar a, #content-related { font-size: .875rem; }
@@ -104,8 +106,11 @@ div.breadcrumbs, nav.breadcrumbs { font-size: .875rem; line-height: 1.8; }
 .alamut-review-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .alamut-review .alamut-card { padding: clamp(14px, 2.4vw, 24px); margin-bottom: 14px; min-width: 0; }
 .alamut-review h2 { font-size: 1.125rem; margin: 0 0 12px; color: var(--body-loud-color); }
-.alamut-review h3 { margin: 0 0 6px; font-size: .95rem; color: var(--body-fg); }
-.alamut-review h3 small { font-size: .75rem; font-weight: 400; color: var(--body-quiet-color); margin-inline-start: 4px; }
+.alamut-review :is(h3, h4) { margin: 0 0 6px; font-size: .95rem; color: var(--body-fg); }
+.alamut-review h4 small { font-size: .75rem; font-weight: 400; color: var(--body-quiet-color); margin-inline-start: 4px; }
+.alamut-document-group { margin-block: 12px; min-width: 0; }
+.alamut-case-photo { margin: 0 0 12px; }
+.alamut-case-photo img { width: 96px; height: 96px; object-fit: cover; }
 .alamut-details { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 7px 12px; margin: 0; }
 .alamut-details dt { color: var(--body-quiet-color); }
 .alamut-details dd { margin: 0; overflow-wrap: anywhere; }

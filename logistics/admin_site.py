@@ -175,6 +175,14 @@ class AlamutAdminSite(admin.AdminSite):
 
     index_template = "admin/alamut_index.html"
 
+    def get_app_list(self, request, app_label=None):
+        apps = super().get_app_list(request, app_label)
+        for app in apps:
+            for entry in app["models"]:
+                if entry["object_name"] == "OwnerIdentity":
+                    entry["name"] = "مدارک صاحب بار"
+        return apps
+
     def each_context(self, request):
         phone = settings.SUPPORT_PHONE
         return {

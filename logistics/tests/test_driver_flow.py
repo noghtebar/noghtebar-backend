@@ -7,7 +7,8 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from PIL import Image
 
-from logistics.models import SmsOutbox, User
+from logistics.driver_flow import notify_matching_drivers
+from logistics.models import Notification, SmsOutbox, User, Vehicle
 from logistics.tests.test_api import FreightTests
 
 
@@ -41,7 +42,7 @@ class DriverFlowTests(TestCase):
         listed = self.client.get("/api/shipments/?tab=offered")
         self.assertNotIn(second.pk, [row["id"] for row in listed.data["results"]])
 
-    def test_phone_only_driver_can_browse_offers_but_cannot_accept(self):
+    def test_matching_unverified_driver_can_preview_but_cannot_accept(self):
         offer = self.shipment(
             status="approved", title="Visible offer",
             origin_lat=32.65, origin_lng=51.67,
@@ -52,6 +53,10 @@ class DriverFlowTests(TestCase):
         self.shipment(status="pending", title="Unapproved offer")
         driver = User.objects.create_user(username="phone-driver", phone="09120000541", role="driver")
         self.client.force_authenticate(driver)
+        self.assertEqual(self.client.get("/api/shipments/?tab=offered").data["count"], 0)
+        self.assertEqual(self.client.get(f"/api/shipments/{offer.pk}/").status_code, 404)
+        Vehicle.objects.create(driver=driver, kind="trailer", plate="preview", capacity=24)
+        driver.refresh_from_db()
 
         dashboard = self.client.get("/api/dashboard/")
         self.assertEqual(dashboard.status_code, 200, dashboard.data)
@@ -87,6 +92,88 @@ class DriverFlowTests(TestCase):
 
         self.assertEqual(self.post(f"shipments/{offer.pk}/decline/", {}).status_code, 200)
         self.assertEqual(self.client.get("/api/shipments/?tab=offered").data["count"], 0)
+
+    def test_market_requires_tractor_trailer_dimensions_and_capacity(self):
+        driver = self.users["driver"]
+        Vehicle.objects.filter(driver=driver).update(
+            kind="truck", tractor_type="کامیون تک", trailer_type="روباز",
+            specs={"length": "۵٫۸-۶٫۲", "width": "2.5m", "roomHeight": "2.8-3"},
+        )
+        driver.refresh_from_db()
+
+        def offer(**overrides):
+            return self.shipment(**{
+                "status": "approved", "vehicle_type": "truck",
+                "tractor_type": "single_truck", "trailer_variants": ["covered", "open"],
+                "length_m": "6.20", "width_m": "2.50", "height_m": "4.00",
+                **overrides,
+            })
+
+        created = self.post("shipments/", self.payload(
+            tractor_type="single_truck", trailer_variants=["covered", "open"],
+            length_m="6.20", width_m="2.50", height_m="4.00",
+            origin_province="تهران", origin_city_id=1230001001576,
+            origin_zone="غرب و شمال غرب", origin_lat=35.71, origin_lng=51.33,
+            destination_province="خراسان رضوی", destination_city_id=10900016001392,
+        ))
+        self.assertEqual(created.status_code, 201, created.data)
+        shipment_id = created.data["id"]
+        self.as_role("operator")
+        approved = self.post(f"shipments/{shipment_id}/transition/", {"status": "approved"})
+        self.assertEqual(approved.status_code, 200, approved.data)
+        mismatches = [
+            offer(tractor_type="tandem_truck"), offer(trailer_variants=["covered"]),
+            offer(length_m="6.21"), offer(width_m="2.51"), offer(weight="24.01"),
+        ]
+        for shipment in mismatches:
+            notify_matching_drivers(shipment)
+        self.assertEqual(
+            list(Notification.objects.filter(user=driver, kind="offer").values_list("shipment_id", flat=True)),
+            [shipment_id],
+        )
+        self.as_role("driver")
+        for path in (
+            "/api/shipments/?tab=offered",
+            "/api/shipments/route-search/?origin=تهران",
+            "/api/shipments/nearby/?lat=35.7&lng=51.4&band=50",
+        ):
+            with self.subTest(path=path):
+                result = self.client.get(path)
+                self.assertEqual(result.status_code, 200, result.data)
+                rows = result.data["results"] if isinstance(result.data, dict) else result.data
+                self.assertEqual([row["id"] for row in rows], [shipment_id])
+        for shipment in mismatches:
+            self.assertEqual(self.post(f"shipments/{shipment.pk}/accept/", {}).status_code, 404)
+        accepted = self.post(f"shipments/{shipment_id}/accept/", {})
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+
+    def test_owner_registration_validates_legacy_limits_and_recipient(self):
+        payload = self.payload(
+            tractor_type="trailer", trailer_variants=["flatbed", "edged"],
+            cargo_type="سایر", cargo_note="قطعات صنعتی",
+            origin_province="تهران", origin_zone="غرب و شمال غرب",
+            origin_lat=35.71, origin_lng=51.33, destination_province="خراسان رضوی",
+            length_m="20.00", recipient_is_self=False,
+            recipient_national_id="1234567890", recipient_postal_code="1347698214",
+        )
+        for field, invalid in (
+            ("length_m", "20.01"), ("width_m", 0), ("height_m", -1),
+            ("origin_zone", "نامعتبر"), ("origin_lat", 30.1),
+            ("trailer_variants", ["covered"]), ("recipient_postal_code", "1234567890"),
+        ):
+            with self.subTest(field=field):
+                response = self.post("shipments/", {**payload, field: invalid})
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertIn(field, response.data)
+        created = self.post("shipments/", payload)
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.data["trailer_variants"], ["flatbed", "edged"])
+        self.assertEqual(created.data["recipient_national_id"], "1234567890")
+        self.assertIsNone(created.data["package_count"])
+        self.assertEqual(created.data["packaging"], "")
+        own = self.post("shipments/", {**payload, "recipient_is_self": True})
+        self.assertEqual(own.status_code, 201, own.data)
+        self.assertEqual(own.data["recipient_phone"], self.users["owner"].phone)
 
     def test_mission_tabs_and_province_route_filter(self):
         from_qom = self.shipment(status="approved", origin="قم", destination="چالوس")

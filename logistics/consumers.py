@@ -14,6 +14,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.http import HttpRequest
 
 from .models import Complaint, Shipment, Ticket
+from .local_panels import LOOPBACK
 from .realtime import chat_group, user_group
 from .session_policy import session_expired
 
@@ -31,6 +32,20 @@ def allowed_origin(scope):
             origins.update({"http://localhost:3001": None, "http://127.0.0.1:3001": None})
     if origin in origins and urlsplit(origin).netloc.lower() == host:
         return True, origins[origin]
+    local_role = scope.get("local_panel_role")
+    if local_role:
+        # Next's local rewrite sends the backend Host and the original forwarded Host.
+        forwarded_host = headers.get(b"x-forwarded-host", b"").decode("latin-1").lower()
+        try:
+            source = urlsplit(origin)
+        except ValueError:
+            return False, None
+        if (
+            source.scheme in {"http", "https"}
+            and source.hostname in LOOPBACK
+            and source.netloc in {host, forwarded_host}
+        ):
+            return True, local_role
     return False, None
 
 
@@ -76,6 +91,7 @@ class PortalEvents(AsyncJsonWebsocketConsumer):
 
     async def connect(self):
         valid, self.role = allowed_origin(self.scope)
+        self.role = self.role or self.scope.get("local_panel_role")
         user = self.scope["user"]
         if not valid or not user.is_authenticated or not user.is_active or (
             self.role and user.role != self.role

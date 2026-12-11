@@ -42,6 +42,37 @@ class RealtimeTests(TransactionTestCase):
             ],
         })
 
+    @override_settings(DEBUG=True, MULTI_APP=False, APP_PUBLIC_URL="http://127.0.0.1:3005")
+    def test_local_socket_selects_role_cookie_through_the_frontend_proxy(self):
+        owner = User.objects.create_user(username="owner", phone="09120000004", role="owner")
+        owner_client, driver_client = Client(), Client()
+        owner_client.force_login(owner)
+        driver_client.force_login(self.driver)
+        name = settings.SESSION_COOKIE_NAME
+        owner_cookie = owner_client.cookies[name].value
+        driver_cookie = driver_client.cookies[name].value
+
+        async def scenario():
+            cookies = f"{name}={driver_cookie}; {name}_owner={owner_cookie}; {name}_driver={driver_cookie}"
+            headers = [
+                (b"host", b"127.0.0.1:8002"),
+                (b"x-forwarded-host", b"127.0.0.1:3005"),
+                (b"origin", b"http://127.0.0.1:3005"),
+                (b"cookie", cookies.encode()),
+            ]
+            for role, expected in (("owner", "websocket.accept"), ("driver", "websocket.accept"),
+                                   ("inspector", "websocket.close")):
+                tab = ApplicationCommunicator(application, {
+                    "type": "websocket", "path": "/ws/v1/events/",
+                    "query_string": f"panel={role}".encode(), "headers": headers,
+                })
+                await tab.send_input({"type": "websocket.connect"})
+                self.assertEqual((await tab.receive_output())["type"], expected)
+                await tab.send_input({"type": "websocket.disconnect", "code": 1000})
+                await tab.wait()
+
+        asyncio.run(scenario())
+
     def test_committed_admin_notification_reaches_only_recipient(self):
         clients = [Client(), Client(), Client()]
         for client, user in zip(clients, [self.driver, self.other, self.operator]):

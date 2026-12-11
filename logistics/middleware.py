@@ -24,6 +24,18 @@ class HostAccess:
 
     def __call__(self, request):
         if not settings.MULTI_APP:
+            role = getattr(request, "portal_role", None)
+            if role and request.user.is_authenticated and request.user.role != role:
+                path = request.path
+                if not (
+                    role == "operator"
+                    and request.user.is_superuser
+                    and path.startswith(("/django-admin/", "/api/credentials/"))
+                ):
+                    return JsonResponse(
+                        {"detail": "با حساب همین برنامه وارد شوید.", "code": "not_authenticated"},
+                        status=403,
+                    )
             return self.get_response(request)
         host = request.get_host().lower()
         origins = {

@@ -1,3 +1,5 @@
+import re
+
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
@@ -5,6 +7,8 @@ from drf_spectacular.utils import extend_schema_field
 from drf_spectacular.types import OpenApiTypes
 from .models import *
 from .services import driver_market_enabled, national_id_ok, owner_block_message
+from .places import TEHRAN_ZONES, haversine, lookup
+from .vehicle_matching import TRACTOR_KINDS, TRAILER_LABELS, TRAILER_VARIANTS
 
 
 def clean_national_id(value):
@@ -225,6 +229,7 @@ class LocationSerializer(serializers.ModelSerializer):
 class ShipmentSerializer(serializers.ModelSerializer):
     market_preview_fields = (
         "id", "code", "title", "status", "origin", "destination", "vehicle_type",
+        "tractor_type", "trailer_type", "trailer_variants",
         "cargo_type", "packaging", "weight", "package_count", "length_m", "width_m",
         "height_m", "price", "pickup_date", "pickup_window", "urgency", "sensitive",
         "requires_inspector", "offer_expires_at", "created_at",
@@ -242,6 +247,11 @@ class ShipmentSerializer(serializers.ModelSerializer):
     inspections = InspectionSerializer(many=True, read_only=True)
     documents = DocumentSerializer(many=True, read_only=True)
     locations = serializers.SerializerMethodField()
+    recipient_is_self = serializers.BooleanField(write_only=True, required=False)
+    trailer_variants = serializers.ListField(
+        child=serializers.ChoiceField(choices=list(TRAILER_LABELS)),
+        required=False,
+    )
 
     @extend_schema_field(LocationSerializer(many=True))
     def get_locations(self, obj):
@@ -377,11 +387,8 @@ class ShipmentSerializer(serializers.ModelSerializer):
     def validate_unloading_method(self, value):
         return self._handling(value, "روش تخلیه")
 
-    def validate_recipient_national_id(self, value):
-        return clean_national_id(value)
-
     def validate_recipient_postal_code(self, value):
-        if value and (len(value) != 10 or not value.isdigit()):
+        if value and not re.fullmatch(r"[0-9]{10}", value):
             raise serializers.ValidationError("کد پستی ۱۰ رقمی وارد کنید.")
         return value
 
@@ -401,12 +408,76 @@ class ShipmentSerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, data):
-        origin = data.get("origin", getattr(self.instance, "origin", None))
-        destination = data.get(
-            "destination", getattr(self.instance, "destination", None)
-        )
-        if origin == destination:
+        def value(field):
+            return data.get(field, getattr(self.instance, field, None))
+
+        tractor = value("tractor_type")
+        if not tractor and (value("origin"), value("origin_province")) == (
+            value("destination"), value("destination_province")
+        ):
             raise serializers.ValidationError("مبدأ و مقصد باید متفاوت باشند.")
+
+        for field in ("length_m", "width_m", "height_m"):
+            if data.get(field) is not None and data[field] > 20:
+                raise serializers.ValidationError({field: "ابعاد بار باید حداکثر ۲۰ متر باشد."})
+
+        self_recipient = data.pop("recipient_is_self", None)
+        if self_recipient:
+            owner = self.context["request"].user
+            data.update(
+                recipient_name=owner.get_full_name() or owner.phone,
+                recipient_phone=owner.phone,
+                recipient_national_id=owner.national_id or "",
+                recipient_postal_code=owner.postal_code or "",
+            )
+        if not tractor:
+            if data.get("trailer_variants"):
+                raise serializers.ValidationError({"tractor_type": "نوع کشنده را انتخاب کنید."})
+            if "recipient_national_id" in data:
+                data["recipient_national_id"] = clean_national_id(data["recipient_national_id"])
+            return data
+
+        variants = value("trailer_variants") or []
+        if tractor not in TRACTOR_KINDS or not variants or not set(variants) <= TRAILER_VARIANTS[tractor]:
+            raise serializers.ValidationError({"trailer_variants": "نوع گاری با کشندهٔ انتخاب‌شده سازگار نیست."})
+        if "vehicle_type" in data or "tractor_type" in data:
+            data["vehicle_type"] = TRACTOR_KINDS[tractor]
+        if "tractor_type" in data or "trailer_variants" in data:
+            data["trailer_variants"] = list(dict.fromkeys(variants))
+            data["trailer_type"] = TRAILER_LABELS[data["trailer_variants"][0]]
+        if value("cargo_type") == "سایر" and not 2 <= len(value("cargo_note") or "") <= 150:
+            raise serializers.ValidationError({"cargo_note": "برای سایر، توضیح ۲ تا ۱۵۰ نویسه‌ای وارد کنید."})
+        if data.get("weight", 0) > 40:
+            raise serializers.ValidationError({"weight": "وزن بار حداکثر ۴۰ تن است."})
+        national_id = value("recipient_national_id")
+        if national_id and not re.fullmatch(r"[0-9]{10}", national_id):
+            raise serializers.ValidationError({"recipient_national_id": "کد ملی گیرنده باید ۱۰ رقم باشد."})
+        postal_code = value("recipient_postal_code")
+        if self_recipient is False and postal_code and (
+            re.search(r"[02]", postal_code[:5]) or postal_code[4] == "5"
+            or len(set(postal_code[:4])) == 1
+        ):
+            raise serializers.ValidationError({"recipient_postal_code": "کد پستی گیرنده معتبر نیست."})
+        if len((value("recipient_name") or "").strip()) < 2:
+            raise serializers.ValidationError({"recipient_name": "نام گیرنده را کامل وارد کنید."})
+        for side, label in (("origin", "مبدأ"), ("destination", "مقصد")):
+            fields = (side, f"{side}_province", f"{side}_zone", f"{side}_lat", f"{side}_lng", f"{side}_city_id")
+            if self.instance and not any(field in data for field in fields):
+                continue
+            city, province, zone, lat, lng, city_id = (value(field) for field in fields)
+            center = lookup(city, province, city_id) if province else None
+            if not center:
+                raise serializers.ValidationError({side: f"شهر {label} را از فهرست انتخاب کنید."})
+            if city == "تهران" and zone not in TEHRAN_ZONES:
+                raise serializers.ValidationError({f"{side}_zone": f"محدودهٔ {label} تهران را انتخاب کنید."})
+            if side == "destination" and lat is None and lng is None:
+                continue
+            if lat is None or lng is None or abs(lat) > 90 or abs(lng) > 180:
+                raise serializers.ValidationError({f"{side}_lat": f"موقعیت {label} را روی نقشه مشخص کنید."})
+            if center["lat"] is not None and center["lng"] is not None and haversine(
+                float(lat), float(lng), center["lat"], center["lng"]
+            ) > 60:
+                raise serializers.ValidationError({f"{side}_lat": f"موقعیت {label} با شهر «{city}» هم‌خوان نیست."})
         return data
 
     class Meta:

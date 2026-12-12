@@ -3,12 +3,13 @@ from datetime import timedelta
 from io import BytesIO
 
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db.migrations.loader import MigrationLoader
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from PIL import Image
 
 from logistics.driver_flow import notify_matching_drivers
-from logistics.models import Notification, SmsOutbox, User, Vehicle
+from logistics.models import Notification, Shipment, SmsOutbox, User, Vehicle
 from logistics.tests.test_api import FreightTests
 
 
@@ -30,6 +31,21 @@ class DriverFlowTests(TestCase):
     shipment = FreightTests.shipment
     post = FreightTests.post
     inspection = FreightTests.inspection
+    def test_pre_release_application_can_insert_after_shipment_migrations(self):
+        previous_apps = MigrationLoader(None).project_state(
+            [("logistics", "0023_merge_admin_sms_and_user_session")]
+        ).apps
+        PreviousShipment = previous_apps.get_model("logistics", "Shipment")
+        created = PreviousShipment.objects.create(
+            owner_id=self.users["owner"].pk, **self.payload(),
+        )
+
+        shipment = Shipment.objects.get(pk=created.pk)
+        self.assertEqual(shipment.tractor_type, "")
+        self.assertEqual(shipment.trailer_variants, [])
+        self.assertEqual((shipment.origin_province, shipment.destination_province), ("", ""))
+        self.assertEqual((shipment.origin_city_id, shipment.destination_city_id), (None, None))
+
     def test_accept_decline_and_one_active_trip(self):
         first = self.shipment(status="approved", vehicle_type="trailer")
         second = self.shipment(status="approved", vehicle_type="trailer")

@@ -7,6 +7,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from logistics.models import (
+    AdminPhoneLoginCode,
     AuditLog,
     DriverProfile,
     InspectorAccount,
@@ -241,12 +242,13 @@ class UserManagementTests(TestCase):
         owner_client = Client()
         owner_client.force_login(self.owner)
         self.assertEqual(owner_client.get("/api/auth/me/").status_code, 200)
-        for phone in (old_phone, new_phone):
-            PhoneLoginCode.objects.create(
-                phone=phone,
-                code_hash="test",
-                expires_at=timezone.now() + timedelta(minutes=2),
-            )
+        for records in (PhoneLoginCode, AdminPhoneLoginCode):
+            for phone in (old_phone, new_phone):
+                records.objects.create(
+                    phone=phone,
+                    code_hash="test",
+                    expires_at=timezone.now() + timedelta(minutes=2),
+                )
         self.assertEqual(
             self.change_account(self.owner, "phone", self.driver.phone).status_code, 200
         )
@@ -274,11 +276,12 @@ class UserManagementTests(TestCase):
         self.owner.refresh_from_db()
         self.assertEqual(self.owner.phone, new_phone)
         self.assertEqual(self.owner.session_revision, 1)
-        self.assertFalse(
-            PhoneLoginCode.objects.filter(
-                phone__in=(old_phone, new_phone), expires_at__gt=timezone.now()
-            ).exists()
-        )
+        for records in (PhoneLoginCode, AdminPhoneLoginCode):
+            self.assertFalse(
+                records.objects.filter(
+                    phone__in=(old_phone, new_phone), expires_at__gt=timezone.now()
+                ).exists()
+            )
         self.assertNotEqual(owner_client.get("/api/auth/me/").status_code, 200)
         history = LogEntry.objects.get(user=self.root, object_id=str(self.owner.pk))
         self.assertIn("اصلاح طبق درخواست کاربر", history.get_change_message())

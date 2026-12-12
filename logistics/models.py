@@ -72,6 +72,11 @@ class User(AbstractUser):
     def __str__(self):
         return self.get_full_name() or self.username
 
+    @property
+    def profile_photo(self):
+        profile = getattr(self, "driver_profile", None) if self.role == self.Role.DRIVER else None
+        return (profile.avatar if profile else None) or self.avatar
+
     class Meta(AbstractUser.Meta):
         verbose_name = "کاربر"
         verbose_name_plural = "کاربران"
@@ -1570,7 +1575,7 @@ class InspectorAccount(models.Model):
         verbose_name_plural = "حساب‌های متصدی"
 
 
-class PhoneLoginCode(models.Model):
+class LoginCodeRecord(models.Model):
     phone = models.CharField(max_length=11, db_index=True, verbose_name="موبایل")
     code_hash = models.CharField(max_length=64, verbose_name="هش کد")
     expires_at = models.DateTimeField(verbose_name="انقضا")
@@ -1578,16 +1583,36 @@ class PhoneLoginCode(models.Model):
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="زمان صدور")
 
     class Meta:
-        verbose_name = "کد ورود پیامکی"
-        verbose_name_plural = "کدهای ورود پیامکی"
+        abstract = True
         ordering = ["-created_at"]
 
 
-class PhoneLoginLimit(models.Model):
+class PhoneLoginCode(LoginCodeRecord):
+    class Meta(LoginCodeRecord.Meta):
+        verbose_name = "کد ورود پیامکی"
+        verbose_name_plural = "کدهای ورود پیامکی"
+
+
+class AdminPhoneLoginCode(LoginCodeRecord):
+    delivered = models.BooleanField(default=False)
+
+
+class LoginLimitRecord(models.Model):
     phone = models.CharField(max_length=11, unique=True)
     failed_attempts = models.PositiveSmallIntegerField(default=0)
     lock_level = models.PositiveSmallIntegerField(default=0)
     locked_until = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        abstract = True
+
+
+class PhoneLoginLimit(LoginLimitRecord):
+    pass
+
+
+class AdminPhoneLoginLimit(LoginLimitRecord):
+    pass
 
 
 class SmsOutbox(models.Model):

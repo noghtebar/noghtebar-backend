@@ -11,6 +11,33 @@
         String(digit.charCodeAt(0) - (digit >= "۰" ? 0x06f0 : 0x0660)));
     const toPersian = (value) => toAscii(value).replace(/[0-9]/g, (digit) => digits[Number(digit)]);
     const toNumber = (value) => toAscii(value).replace(/٫/g, ".");
+    const moment = window.AlamutJalali?.default;
+    const tehranClock = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Tehran", year: "numeric", month: "numeric", day: "numeric",
+        hour: "numeric", minute: "numeric", hourCycle: "h23",
+    });
+
+    function formatJalali(value) {
+        if (!moment) return "";
+        if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+            const date = moment.utc(value, "YYYY-MM-DD", true);
+            return date.isValid() ? toPersian(date.format("jYYYY/jMM/jDD")) : "";
+        }
+        const timestamp = Date.parse(value);
+        if (!Number.isFinite(timestamp)) return "";
+        const parts = Object.fromEntries(
+            tehranClock.formatToParts(timestamp).map(({ type, value }) => [type, Number(value)]),
+        );
+        const date = moment.utc([parts.year, parts.month - 1, parts.day, parts.hour, parts.minute]);
+        return date.isValid() ? toPersian(date.format("jYYYY/jMM/jDD، HH:mm")) : "";
+    }
+
+    window.alamutFormatJalali = formatJalali;
+    document.querySelectorAll("time[data-jalali][datetime]").forEach((element) => {
+        const label = formatJalali(element.dateTime);
+        if (label) element.textContent = label;
+    });
+
 
     function localize(field) {
         const value = toPersian(field.value);

@@ -90,6 +90,7 @@
 
   function connect() {
     const url = new URL("/ws/v1/events/", location.href);
+    url.searchParams.set("panel", "operator");
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     socket = new WebSocket(url);
     socket.onmessage = ({ data }) => {

@@ -16,6 +16,7 @@ from django.views.decorators.debug import sensitive_post_parameters
 from .driver_flow import normalize_phone
 from .inspector_flow import unassign_open_inspections
 from .models import (
+    AdminPhoneLoginCode,
     DriverProfile,
     InspectorAccount,
     OwnerIdentity,
@@ -547,9 +548,10 @@ class AlamutUserAdmin(UserAdmin):
 
         now = timezone.now()
         phones = (previous, value) if operation == "phone" else (user.phone,)
-        PhoneLoginCode.objects.filter(phone__in=phones, expires_at__gt=now).update(
-            expires_at=now
-        )
+        for records in (PhoneLoginCode, AdminPhoneLoginCode):
+            records.objects.filter(phone__in=phones, expires_at__gt=now).update(
+                expires_at=now
+            )
         if operation == "role":
             user.groups.clear()
             user.user_permissions.clear()

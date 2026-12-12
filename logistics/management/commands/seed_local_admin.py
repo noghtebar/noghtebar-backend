@@ -1,10 +1,13 @@
 import secrets
+from pathlib import Path
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import IntegrityError, transaction
 
 from logistics.models import User
+from logistics.local_panels import LOOPBACK
 
 
 class Command(BaseCommand):
@@ -12,14 +15,19 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         db = settings.DATABASES["default"]
+        local_mysql = db.get("HOST") in LOOPBACK and str(db.get("PORT")) == "3307"
+        local_sqlite = (
+            db["ENGINE"] == "django.db.backends.sqlite3"
+            and Path(db["NAME"]).resolve() == (settings.BASE_DIR / "db.sqlite3").resolve()
+            and urlsplit(settings.APP_PUBLIC_URL).hostname in LOOPBACK
+        )
         if not (
             settings.DEBUG
             and settings.DEMO_ENABLED
-            and db.get("HOST") in {"127.0.0.1", "localhost"}
-            and str(db.get("PORT")) == "3307"
+            and (local_sqlite or local_mysql)
         ):
             raise CommandError(
-                "Local admin seeding requires the loopback demo database on port 3307."
+                "Local admin seeding requires the development SQLite database or the loopback demo database on port 3307."
             )
 
         username = "admin.demo"

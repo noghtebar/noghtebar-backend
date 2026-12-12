@@ -191,6 +191,9 @@ def profile_data(user):
     user.driver_profile = profile
     from .serializers import UserSerializer, VehicleSerializer
 
+    today = timezone.localdate()
+    expiries = (profile.license_expiry,) if profile.license_number else (profile.license_expiry, profile.insurance_expiry)
+
     return {
         "user": UserSerializer(user).data,
         "profile": ProfileSerializer(profile).data,
@@ -200,6 +203,7 @@ def profile_data(user):
         else None,
         "documents": [credential_data(d) for d in user.credentials.all()],
         "editable": not dossier_locked(profile),
+        "documents_expired": profile.status == "approved" and any(day and day <= today for day in expiries),
         "required_documents": list(sorted(LICENSE_CREDENTIALS if profile.license_number else BASE_CREDENTIALS)),
         "identity_options": [sorted(pair) for pair in IDENTITY_PAIRS],
         "avatar_url": profile.avatar.url if profile.avatar else "",

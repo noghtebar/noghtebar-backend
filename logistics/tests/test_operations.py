@@ -684,7 +684,9 @@ class OperationsTests(TestCase):
         self.assertEqual(self.review().status_code, 200)
         DriverProfile.objects.filter(user=self.driver).update(license_expiry=timezone.localdate())
         self.client.force_authenticate(self.driver)
-        self.assertFalse(self.client.get("/api/onboarding/").data["editable"])
+        dossier = self.client.get("/api/onboarding/").data
+        self.assertFalse(dossier["editable"])
+        self.assertTrue(dossier["documents_expired"])
         self.assertEqual(self.put_profile().status_code, 403)
         self.assertEqual(self.post("onboarding/submit/", {}).status_code, 403)
 

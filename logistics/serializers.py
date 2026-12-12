@@ -4,7 +4,7 @@ from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
 from drf_spectacular.types import OpenApiTypes
 from .models import *
-from .services import driver_market_enabled, national_id_ok, owner_block_message
+from .services import dossier_locked, driver_market_enabled, national_id_ok, owner_block_message
 
 
 def clean_national_id(value):
@@ -629,6 +629,10 @@ class OwnerKycFileSerializer(serializers.ModelSerializer):
 class OwnerIdentitySerializer(serializers.ModelSerializer):
     files = OwnerKycFileSerializer(many=True, read_only=True)
     user_name = serializers.CharField(source="user.get_full_name", read_only=True)
+    editable = serializers.SerializerMethodField()
+
+    def get_editable(self, obj) -> bool:
+        return not dossier_locked(obj)
 
     class Meta:
         model = OwnerIdentity
@@ -639,6 +643,7 @@ class OwnerIdentitySerializer(serializers.ModelSerializer):
             "note",
             "updated_at",
             "user_name",
+            "editable",
             "files",
         ]
         read_only_fields = ["id", "status", "note", "updated_at"]

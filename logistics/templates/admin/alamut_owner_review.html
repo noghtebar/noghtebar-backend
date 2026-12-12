@@ -13,6 +13,7 @@
         <span class="alamut-status" data-status="{{ identity.status }}">{{ identity.get_status_display }}</span>
         <span>زمان پرونده <time data-jalali datetime="{{ identity.updated_at|date:'c' }}">{{ identity.updated_at }}</time></span>
     </div>
+    <p><a class="button" href="{{ correction_url }}">اصلاح اطلاعات با مکاتبهٔ پشتیبانی</a></p>
     {% if identity.note %}<p class="alamut-callout">{{ identity.note }}</p>{% endif %}
     <section class="alamut-card">
         <h2>مشخصات صاحب بار</h2>

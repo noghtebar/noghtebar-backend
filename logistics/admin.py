@@ -11,9 +11,10 @@ from django.views.decorators.http import require_safe
 from django.utils import timezone
 from django.utils.html import format_html
 from .admin_site import OPERATION_MODELS, call_api, operation_url, review_payload
+from .dossier_admin import DossierCorrectionForm
 from rest_framework.exceptions import ValidationError as ReviewValidationError
 from .operations import IDENTITY_PAIRS, required_credentials, driver_position, review_single_credential
-from .services import audit
+from .services import audit, mark_dossier_seen
 from .models import *
 
 
@@ -79,10 +80,52 @@ class DossierAdmin(CapabilityAdmin):
     def photo_url_name(self):
         return f"{self.model._meta.app_label}_{self.model._meta.model_name}_photo"
 
+    @property
+    def correction_url_name(self):
+        return f"{self.model._meta.app_label}_{self.model._meta.model_name}_correct"
+
+    def correction_url(self, case):
+        return reverse(f"admin:{self.correction_url_name}", args=[case.pk])
+
     def get_urls(self):
         return [
+            path("<int:object_id>/correct/", self.admin_site.admin_view(self.correct), name=self.correction_url_name),
             path("<int:object_id>/profile-photo/", self.admin_site.admin_view(require_safe(self.profile_photo)), name=self.photo_url_name),
         ] + super().get_urls()
+
+    def correct(self, request, object_id):
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        case = self.get_object(request, str(object_id))
+        if case is None:
+            raise Http404
+        case = mark_dossier_seen(request.user, case)
+        change_url = reverse(
+            f"admin:{self.model._meta.app_label}_{self.model._meta.model_name}_change",
+            args=[case.pk],
+        )
+        form = DossierCorrectionForm(
+            case, request.POST if request.method == "POST" else None, request.FILES,
+        )
+        if request.method == "POST" and form.is_valid():
+            try:
+                form.save(request.user)
+            except ValidationError as error:
+                form.add_error(None, error)
+            else:
+                messages.success(request, "اصلاح پرونده با ارجاع به مکاتبهٔ پشتیبانی ثبت شد.")
+                return redirect(change_url)
+        return TemplateResponse(request, "admin/alamut_dossier_correction.html", {
+            **self.admin_site.each_context(request),
+            "title": f"اصلاح پروندهٔ {case.user}",
+            "change_url": change_url,
+            "opts": self.model._meta,
+            "form": form,
+            "support_threads": [
+                (ticket, operation_url("ticket", ticket.pk))
+                for ticket in form.fields["ticket"].queryset[:10]
+            ],
+        })
 
     def profile_photo_url(self, case):
         return reverse(f"admin:{self.photo_url_name}", args=[case.pk]) if case.user.profile_photo else ""
@@ -91,6 +134,8 @@ class DossierAdmin(CapabilityAdmin):
         if not self.has_view_permission(request):
             raise PermissionDenied
         case = self.get_object(request, str(object_id))
+        if case:
+            case = mark_dossier_seen(request.user, case)
         photo = case.user.profile_photo if case else None
         if not photo:
             raise Http404
@@ -142,6 +187,8 @@ class DriverProfileAdmin(DossierAdmin):
             return super().change_view(request, object_id, form_url, extra_context)
         if not self.has_view_permission(request, profile):
             raise PermissionDenied
+        if request.method == "GET":
+            profile = mark_dossier_seen(request.user, profile)
 
         form = request.POST
         if request.method == "POST":
@@ -206,6 +253,7 @@ class DriverProfileAdmin(DossierAdmin):
                 "vehicle_specs": [(label, specs[key]) for key, label in self.vehicle_spec_labels.items() if specs.get(key)],
                 "document_groups": document_groups,
                 "profile_photo_url": self.profile_photo_url(profile),
+                "correction_url": self.correction_url(profile),
                 "can_review": profile.status == "submitted",
                 "submission": profile.submitted_at.isoformat() if profile.submitted_at else "",
                 "decision": form.get("status", ""),
@@ -593,6 +641,8 @@ class OwnerIdentityAdmin(DossierAdmin):
         identity = self.get_object(request, object_id)
         if identity is None:
             return super().change_view(request, object_id, form_url, extra_context)
+        if request.method == "GET":
+            identity = mark_dossier_seen(request.user, identity)
         if request.method == "POST":
             result = call_api(
                 request.user,
@@ -624,6 +674,7 @@ class OwnerIdentityAdmin(DossierAdmin):
             "owner": identity.user,
             "documents": documents,
             "profile_photo_url": self.profile_photo_url(identity),
+            "correction_url": self.correction_url(identity),
             "can_review": identity.status == "pending" and len(files) == 2,
             "submission": OwnerIdentitySerializer(identity).data["updated_at"],
         })

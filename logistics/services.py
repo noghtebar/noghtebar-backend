@@ -27,6 +27,25 @@ def audit(user, action, obj, detail=None):
     )
 
 
+def dossier_locked(case):
+    return bool(case and (case.first_seen_at or case.status in ("approved", "rejected")))
+
+
+DOSSIER_LOCKED_MESSAGE = "ویرایش پرونده بسته است. برای اصلاح اطلاعات از مرکز پشتیبانی پیام بفرستید."
+
+
+@transaction.atomic
+def mark_dossier_seen(reviewer, case):
+    # Use the same lock as applicant writes; return the current version for review.
+    User.objects.select_for_update().get(pk=case.user_id)
+    case = type(case).objects.get(pk=case.pk)
+    if not case.first_seen_at and case.status in ("pending", "submitted"):
+        case.first_seen_at = timezone.now()
+        case.save(update_fields=["first_seen_at"])
+        audit(reviewer, "dossier.open", case, {"role": case.user.role})
+    return case
+
+
 def notify(shipment, title, body="", *, priority=Notification.Priority.ROUTINE):
     ids = {shipment.owner_id, shipment.driver_id, shipment.inspector_id} - {None}
     notify_many(

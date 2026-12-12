@@ -773,6 +773,7 @@ class OwnerIdentity(models.Model):
         verbose_name="وضعیت",
     )
     note = models.CharField(max_length=500, blank=True, verbose_name="یادداشت بررسی")
+    first_seen_at = models.DateTimeField(null=True, blank=True, editable=False)
     updated_at = models.DateTimeField(auto_now=True, verbose_name="آخرین تغییر")
 
     class Meta:
@@ -1043,6 +1044,7 @@ class DriverProfile(models.Model):
     submitted_at = models.DateTimeField(
         null=True, blank=True, verbose_name="زمان ارسال پرونده"
     )
+    first_seen_at = models.DateTimeField(null=True, blank=True, editable=False)
     updated_at = models.DateTimeField(auto_now=True, verbose_name="آخرین تغییر")
 
     class Meta:

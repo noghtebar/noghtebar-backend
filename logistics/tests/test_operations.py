@@ -1,3 +1,4 @@
+import json
 import re
 from datetime import date, timedelta
 from unittest.mock import patch
@@ -678,33 +679,72 @@ class OperationsTests(TestCase):
         self.driver.refresh_from_db()
         self.assertTrue(self.driver.verified)
 
-    def test_expired_approved_driver_can_renew_and_resubmit(self):
+    def test_support_renews_a_locked_driver_dossier_and_records_the_ticket(self):
         self.prepare()
         self.assertEqual(self.review().status_code, 200)
         DriverProfile.objects.filter(user=self.driver).update(license_expiry=timezone.localdate())
         self.client.force_authenticate(self.driver)
-        self.assertTrue(self.client.get("/api/onboarding/").data["renewal_required"])
-
-        updated = self.put_profile()
-        self.assertEqual(updated.status_code, 200, updated.data)
-        self.assertEqual(updated.data["profile"]["status"], "draft")
-        self.driver.refresh_from_db()
-        self.assertFalse(self.driver.verified)
-        self.assertEqual(self.driver.credentials.get(kind="license").status, "rejected")
-        self.assertEqual(self.driver.credentials.get(kind="insurance").status, "approved")
-        self.assertEqual(self.post("onboarding/submit/", {}).status_code, 400)
+        self.assertFalse(self.client.get("/api/onboarding/").data["editable"])
+        self.assertEqual(self.put_profile().status_code, 403)
+        self.assertEqual(self.post("onboarding/submit/", {}).status_code, 403)
 
         replaced = self.client.post(
             "/api/onboarding/documents/",
             {"kind": "license", "file": self.image()},
             format="multipart",
         )
-        self.assertEqual(replaced.status_code, 201, replaced.data)
-        submitted = self.post("onboarding/submit/", {})
-        self.assertEqual(submitted.status_code, 200, submitted.data)
+        self.assertEqual(replaced.status_code, 403, replaced.data)
+        profile = DriverProfile.objects.get(user=self.driver)
+        admin_client, url, fields = self.correction_form("driverprofile", profile)
+        ticket = Ticket.objects.create(user=self.driver, subject="تمدید گواهینامه")
+        TicketMessage.objects.create(ticket=ticket, author=self.driver, body="درخواست به‌روزرسانی گواهینامه")
+        fields.update(ticket=ticket.pk, reason="مدرک جدید در مکاتبه بررسی شد", profile_license_expiry=timezone.localdate() + timedelta(days=30))
+        saved = admin_client.post(url, {**fields, "file_license": self.image()})
+        self.assertEqual(saved.status_code, 302, saved.context["form"].errors if saved.status_code == 200 else "")
+        profile.refresh_from_db()
+        self.assertEqual(profile.status, "submitted")
+        self.assertEqual(self.driver.credentials.get(kind="license").status, "pending")
+        self.assertEqual(AuditLog.objects.get(action="dossier.correct").detail["ticket"], ticket.pk)
+        self.assertEqual(self.put_profile().status_code, 403)
         self.assertEqual(self.review().status_code, 200)
         self.driver.refresh_from_db()
         self.assertTrue(self.driver.verified)
+
+    def correction_form(self, model, case):
+        self.operator.is_staff = True
+        self.operator.save(update_fields=["is_staff"])
+        client = Client()
+        client.force_login(self.operator)
+        url = reverse(f"admin:logistics_{model}_correct", args=[case.pk])
+        page = client.get(url)
+        self.assertEqual(page.status_code, 200)
+        fields = {
+            key: json.dumps(value) if isinstance(value, dict) else (value if value is not None else "")
+            for key, value in page.context["form"].initial.items()
+        }
+        return client, url, fields
+
+    def test_owner_correction_rejects_another_users_ticket_and_stale_version(self):
+        self.owner.first_name, self.owner.last_name = "Owner", "Test"
+        self.owner.national_id, self.owner.postal_code = "0000000019", "1234567890"
+        self.owner.save()
+        identity = OwnerIdentity.objects.create(user=self.owner, id_type="national_card", status="rejected")
+        client, url, fields = self.correction_form("owneridentity", identity)
+        own = Ticket.objects.create(user=self.owner, subject="اصلاح نام")
+        other = Ticket.objects.create(user=self.other, subject="گفت‌وگوی کاربر دیگر")
+        for ticket in (own, other):
+            TicketMessage.objects.create(ticket=ticket, author=ticket.user, body="درخواست اصلاح اطلاعات")
+        fields.update(user_first_name="Updated", reason="نام با مدرک تطبیق داده شد")
+        foreign = client.post(url, {**fields, "ticket": other.pk})
+        self.assertEqual(foreign.status_code, 200)
+        self.assertIn("ticket", foreign.context["form"].errors)
+        self.assertEqual(client.post(url, {**fields, "ticket": own.pk}).status_code, 302)
+        accepted = client.post(url, {**fields, "ticket": own.pk, "user_first_name": "Stale"})
+        self.assertContains(accepted, "نسخهٔ پرونده تغییر کرده است")
+        self.owner.refresh_from_db()
+        self.assertEqual(self.owner.first_name, "Updated")
+        self.client.force_authenticate(self.owner)
+        self.assertEqual(self.client.patch("/api/auth/me/", {"first_name": "Applicant"}, format="json").status_code, 403)
 
     def test_driver_identity_and_license_photos_are_enough_for_approval(self):
         response = self.client.patch(
@@ -729,6 +769,10 @@ class OperationsTests(TestCase):
                                     {"kind": "license_selfie", "file": self.image()}, format="multipart")
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(self.post("onboarding/submit/", {}).status_code, 200)
+        self.assertEqual(self.put_profile().status_code, 200)
+        self.client.force_authenticate(self.operator)
+        self.assertFalse(self.client.get(f"/api/drivers/{self.driver.pk}/profile/").data["editable"])
+        self.client.force_authenticate(self.driver)
         self.assertEqual(self.put_profile().status_code, 403)
         self.assertEqual(self.review().status_code, 200)
         self.driver.refresh_from_db()

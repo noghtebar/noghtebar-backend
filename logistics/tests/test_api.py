@@ -864,7 +864,14 @@ class FreightTests(TestCase):
             format="multipart",
         )
         self.assertEqual(uploaded_avatar.status_code, 200, uploaded_avatar.data)
-        self.assertEqual(self.client.patch("/api/auth/me/", {"postal_code": "1230000400"}, format="json").status_code, 403)
+        self.assertTrue(selfie.data["editable"])
+        self.assertEqual(self.client.patch("/api/auth/me/", {"postal_code": "1230000400"}, format="json").status_code, 200)
+        newer = self.client.post(
+            f"/api/owner-identity/{identity.pk}/files/",
+            {"slot": "document", "file": SimpleUploadedFile("new-card.png", png, content_type="image/png")},
+            format="multipart",
+        )
+        self.assertEqual(newer.status_code, 200, newer.data)
         operator = self.users["operator"]
         operator.is_staff = True
         operator.capabilities = ["verification"]
@@ -877,6 +884,18 @@ class FreightTests(TestCase):
         listing = admin_client.get(list_url)
         self.assertEqual(listing.context["cl"].list_display, ("person_name", "status", "case_time"))
         self.assertContains(listing, review_url)
+        identity.refresh_from_db()
+        self.assertIsNone(identity.first_seen_at)
+        self.assertEqual(admin_client.get(review_url).status_code, 200)
+        identity.refresh_from_db()
+        self.assertIsNotNone(identity.first_seen_at)
+        self.assertEqual(self.client.patch("/api/auth/me/", {"postal_code": "1230000500"}, format="json").status_code, 403)
+        self.assertEqual(self.post(f"owner-identity/{identity.pk}/submit/", {}).status_code, 403)
+        self.assertEqual(self.client.post(
+            f"/api/owner-identity/{identity.pk}/files/",
+            {"slot": "document", "file": SimpleUploadedFile("blocked.png", png, content_type="image/png")},
+            format="multipart",
+        ).status_code, 403)
         owner_links = [
             item["admin_url"]
             for app in listing.context["available_apps"]

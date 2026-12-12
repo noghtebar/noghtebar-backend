@@ -24,7 +24,7 @@ from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.views import APIView
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiParameter
 from drf_spectacular.types import OpenApiTypes
-from .realtime import enqueue, notify_one, notify_many
+from .realtime import enqueue, notify_document_rejection, notify_one, notify_many
 from .operations import validate_identity_image
 from .schema import *
 from .models import *
@@ -61,6 +61,7 @@ from .driver_flow import (
     verify_waybill,
 )
 from .services import (
+    DOSSIER_LOCKED_MESSAGE,
     GPS_STATUSES,
     add_note,
     assign,
@@ -68,8 +69,10 @@ from .services import (
     confirm_waybill,
     driver_documents_valid,
     driver_market_enabled,
+    dossier_locked,
     event,
     issue_waybill,
+    mark_dossier_seen,
     owner_block_message,
     owner_identity_fields_complete,
     record_penalty,
@@ -176,21 +179,21 @@ def me(request):
         identity = getattr(user, "owner_identity", None) if user.role == "owner" else None
         driver = getattr(user, "driver_profile", None) if user.role == "driver" else None
         protected = {"first_name", "last_name", "national_id"}
-        locked = False
-        if identity:
-            protected.update(("postal_code", "company"))
-            locked = identity.status == "approved" or (
-                identity.status == "pending" and identity.files.count() == 2
-                and owner_identity_fields_complete(user)
-            )
-        elif driver:
-            locked = driver.status in ("submitted", "approved")
-        if locked and any(
+        protected.update(("postal_code", "company", "email"))
+        changed = any(
             key in protected and value != getattr(user, key)
             for key, value in serializer.validated_data.items()
-        ):
-            raise PermissionDenied("اطلاعات هویتی پروندهٔ در حال بررسی یا تأییدشده قابل تغییر نیست.")
+        )
+        case = identity or driver
+        if changed and dossier_locked(case):
+            raise PermissionDenied(DOSSIER_LOCKED_MESSAGE)
         serializer.save()
+        if changed and identity:
+            identity.save(update_fields=["updated_at"])
+        elif changed and driver:
+            if driver.status == "submitted":
+                driver.submitted_at = timezone.now()
+            driver.save(update_fields=["submitted_at", "updated_at"])
         audit(user, "profile.update", user)
         return Response(serializer.data)
 
@@ -943,6 +946,9 @@ def owner_kyc_download(request, pk):
     document = get_object_or_404(OwnerKycFile, pk=pk)
     if request.user.role != "operator" and not request.user.is_superuser and document.identity.user_id != request.user.id:
         raise PermissionDenied()
+    if request.user.role == "operator" or request.user.is_superuser:
+        mark_dossier_seen(request.user, document.identity)
+        document.refresh_from_db()
     try:
         return FileResponse(document.file.open("rb"), as_attachment=request.query_params.get("preview") != "1",
                             headers={"Cache-Control": "private, no-store"})
@@ -1000,12 +1006,13 @@ def vehicle(request):
             for key, value in serializer.validated_data.items()
         )
         if vehicle_changed and profile:
-            if profile.status in ("submitted", "approved"):
-                raise PermissionDenied("اطلاعات خودروی پروندهٔ در حال بررسی یا تأییدشده قابل تغییر نیست.")
+            if dossier_locked(profile):
+                raise PermissionDenied(DOSSIER_LOCKED_MESSAGE)
             if profile.license_number and serializer.validated_data.get("license_number") != profile.license_number:
                 raise ValidationError("شماره گواهینامه باید با اطلاعات هویتی پرونده یکسان باشد.")
-            profile.status = "draft"
-            profile.save(update_fields=["status", "updated_at"])
+            if profile.status == "submitted":
+                profile.submitted_at = timezone.now()
+            profile.save(update_fields=["submitted_at", "updated_at"])
             if user.verified:
                 user.verified = False
                 user.save(update_fields=["verified"])
@@ -1242,6 +1249,12 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
             return qs
         return qs.filter(user=self.request.user)
 
+    def retrieve(self, request, *args, **kwargs):
+        identity = self.get_object()
+        if request.user.role == "operator" or request.user.is_superuser:
+            identity = mark_dossier_seen(request.user, identity)
+        return Response(self.get_serializer(identity).data)
+
     @transaction.atomic
     def create(self, request, *args, **kwargs):
         if request.user.role != "owner":
@@ -1254,10 +1267,8 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
             user=user,
             defaults={"id_type": id_type, "status": "missing"},
         )
-        if identity.status == "approved" or (
-            identity.status == "pending" and identity.files.count() == 2
-        ):
-            raise PermissionDenied("پروندهٔ در حال بررسی یا تأییدشده قابل تغییر نیست.")
+        if dossier_locked(identity):
+            raise PermissionDenied(DOSSIER_LOCKED_MESSAGE)
         if identity.id_type != id_type:
             files = list(identity.files.all())
             identity.files.all().delete()
@@ -1274,10 +1285,8 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
     def files(self, request, pk=None):
         user = User.objects.select_for_update().get(pk=request.user.pk)
         identity = get_object_or_404(OwnerIdentity, pk=pk, user=user)
-        if user.role != "owner" or identity.status == "approved" or (
-            identity.status == "pending" and identity.files.count() == 2
-        ):
-            raise PermissionDenied("پروندهٔ در حال بررسی یا تأییدشده قابل تغییر نیست.")
+        if user.role != "owner" or dossier_locked(identity):
+            raise PermissionDenied(DOSSIER_LOCKED_MESSAGE)
         if request.data.get("id_type", identity.id_type) != identity.id_type:
             raise ValidationError("نوع مدرک تغییر کرده است. صفحه را تازه کنید.")
         if not owner_identity_fields_complete(user):
@@ -1292,9 +1301,7 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
         )
         if previous and previous.file.name != document.file.name:
             transaction.on_commit(lambda: previous.file.delete(save=False))
-        # A rejected case can replace either image and then send the complete pair again.
-        if identity.status != "rejected":
-            identity.status = "pending" if identity.files.count() == 2 else "missing"
+        identity.status = "pending" if identity.files.count() == 2 else "missing"
         identity.save(update_fields=["status", "updated_at"])
         return Response(OwnerIdentitySerializer(identity).data)
 
@@ -1303,7 +1310,9 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
     def submit(self, request, pk=None):
         user = User.objects.select_for_update().get(pk=request.user.pk)
         identity = get_object_or_404(OwnerIdentity, pk=pk, user=user)
-        if identity.status != "rejected" or not owner_identity_fields_complete(user) or identity.files.count() != 2:
+        if dossier_locked(identity):
+            raise PermissionDenied(DOSSIER_LOCKED_MESSAGE)
+        if not owner_identity_fields_complete(user) or identity.files.count() != 2:
             raise ValidationError("اطلاعات و هر دو تصویر را برای ارسال تکمیل کنید.")
         identity.status = "pending"
         identity.note = ""
@@ -1329,15 +1338,17 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
         if identity.files.count() != 2 or (outcome == "approved" and not owner_identity_fields_complete(user)):
             raise ValidationError("اطلاعات هویتی و هر دو عکس باید تکمیل شده باشند.")
         note = serializers.CharField(max_length=500, allow_blank=True).run_validation(request.data.get("note", ""))
+        identity = mark_dossier_seen(request.user, identity)
         identity.status = outcome
         identity.note = note
         identity.save(update_fields=["status", "note", "updated_at"])
-        approved = outcome == "approved"
-        notify_one(
-            user=user, kind="document",
-            title="مدارک احراز هویت تأیید شد" if approved else "مدارک احراز هویت نیاز به اصلاح دارد",
-            body="تصاویر شما تأیید شد. اکنون می‌توانید بار جدید ثبت کنید." if approved else note,
-        )
+        if outcome == "approved":
+            notify_one(
+                user=user, kind="document", title="مدارک احراز هویت تأیید شد",
+                body="تصاویر شما تأیید شد. اکنون می‌توانید بار جدید ثبت کنید.",
+            )
+        else:
+            notify_document_rejection(user, title="مدارک احراز هویت نیاز به اصلاح دارد", reason=note)
         audit(request.user, "owner.kyc", identity, {"status": outcome})
         return Response(OwnerIdentitySerializer(identity).data)
 

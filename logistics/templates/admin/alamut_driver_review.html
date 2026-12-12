@@ -18,6 +18,7 @@
         </span>
         {% if profile.reviewed_by %}<span>بررسی‌کننده: {{ profile.reviewed_by }}</span>{% endif %}
     </div>
+    <p><a class="button" href="{{ correction_url }}">اصلاح اطلاعات با مکاتبهٔ پشتیبانی</a></p>
     {% if profile.review_note %}<p class="alamut-callout"><strong>یادداشت بررسی:</strong> {{ profile.review_note }}</p>{% endif %}
     <div class="alamut-review-grid">
         <section class="alamut-card">
@@ -58,7 +59,6 @@
         {% if can_review %}<input type="hidden" name="submission" value="{{ submission }}">{% endif %}
         <section class="alamut-card" aria-labelledby="driver-documents-title">
             <h2 id="driver-documents-title">مدارک بارگذاری‌شده</h2>
-            {% if can_review %}<p class="alamut-help">فایل هر مدرک را بررسی کنید. برای تأیید پرونده، همهٔ مدارک الزامی باید تأیید شده باشند. اگر مدرکی را رد می‌کنید، دلیل آن را وارد کنید.</p>{% endif %}
             {% for group in document_groups %}
             <section class="alamut-document-group" aria-labelledby="driver-{{ group.id }}-title">
                 <h3 id="driver-{{ group.id }}-title">{{ group.title }}</h3>
@@ -91,7 +91,7 @@
                         </select>
                     </div>
                     <div>
-                        <label for="reason_{{ item.file.pk }}">یادداشت {{ item.label }}</label>
+                        <label for="reason_{{ item.file.pk }}">دلیل رد یا یادداشت {{ item.label }}</label>
                         <input type="text" id="reason_{{ item.file.pk }}" name="reason_{{ item.file.pk }}" maxlength="1000" value="{{ item.reason }}">
                     </div>
                     {% endif %}
@@ -115,9 +115,8 @@
                     </select>
                 </div>
                 <div>
-                    <label for="review-note">یادداشت برای راننده</label>
-                    <textarea id="review-note" name="note" rows="3" maxlength="2000" aria-describedby="review-note-help">{{ note }}</textarea>
-                    <p id="review-note-help" class="alamut-help">برای رد پرونده، دلیل را بنویسید تا راننده بداند چه چیزی را اصلاح کند.</p>
+                    <label for="review-note">دلیل رد یا یادداشت برای راننده</label>
+                    <textarea id="review-note" name="note" rows="3" maxlength="2000">{{ note }}</textarea>
                 </div>
             </div>
             <button class="alamut-primary" type="submit">ثبت نتیجهٔ بررسی</button>

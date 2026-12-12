@@ -15,9 +15,9 @@ from rest_framework.response import Response
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from drf_spectacular.utils import extend_schema
 from drf_spectacular.types import OpenApiTypes
-from .realtime import notify_one
+from .realtime import notify_document_rejection, notify_one
 from .models import *
-from .services import audit, notify
+from .services import DOSSIER_LOCKED_MESSAGE, audit, dossier_locked, mark_dossier_seen, notify
 from .permissions import RolePermission
 
 LICENSE_CREDENTIALS = {"license", "license_selfie"}
@@ -181,35 +181,18 @@ def credential_data(doc):
     }
 
 
-def expired_credential_kinds(profile):
-    today = timezone.localdate()
-    expired = set()
-    if (profile.license_expiry and profile.license_expiry <= today) or (
-        not profile.license_expiry and not profile.license_number
-    ):
-        expired.update(LICENSE_CREDENTIALS if profile.license_number else {"license"})
-    if not profile.license_number and (
-        not profile.insurance_expiry or profile.insurance_expiry <= today
-    ):
-        expired.add("insurance")
-    return expired
-
-
-def prepare_profile_edit(user, profile):
-    if profile.status == "submitted":
-        raise PermissionDenied("پروندهٔ در حال بررسی قابل تغییر نیست.")
-    if profile.status == "approved":
-        expired = expired_credential_kinds(profile)
-        if not expired:
-            raise PermissionDenied("پروندهٔ تأییدشده قابل تغییر نیست.")
-        user.credentials.filter(kind__in=expired).update(
-            status="rejected", note="اعتبار مدرک پایان یافته است. تصویر جدید را بارگذاری کنید."
-        )
+def prepare_profile_edit(profile):
+    if dossier_locked(profile):
+        raise PermissionDenied(DOSSIER_LOCKED_MESSAGE)
 
 
 def profile_data(user):
     profile, _ = DriverProfile.objects.get_or_create(user=user)
+    user.driver_profile = profile
     from .serializers import UserSerializer, VehicleSerializer
+
+    today = timezone.localdate()
+    expiries = (profile.license_expiry,) if profile.license_number else (profile.license_expiry, profile.insurance_expiry)
 
     return {
         "user": UserSerializer(user).data,
@@ -219,7 +202,8 @@ def profile_data(user):
         if hasattr(user, "vehicle")
         else None,
         "documents": [credential_data(d) for d in user.credentials.all()],
-        "renewal_required": profile.status == "approved" and bool(expired_credential_kinds(profile)),
+        "editable": not dossier_locked(profile),
+        "documents_expired": profile.status == "approved" and any(day and day <= today for day in expiries),
         "required_documents": list(sorted(LICENSE_CREDENTIALS if profile.license_number else BASE_CREDENTIALS)),
         "identity_options": [sorted(pair) for pair in IDENTITY_PAIRS],
         "avatar_url": profile.avatar.url if profile.avatar else "",
@@ -229,7 +213,10 @@ def profile_data(user):
 def invalidate(user, profile):
     user.verified = False
     user.save(update_fields=["verified"])
-    profile.status = "draft"
+    if profile.status == "submitted":
+        profile.submitted_at = timezone.now()
+    else:
+        profile.status = "draft"
     profile.reviewed_by = None
     profile.save()
 
@@ -251,16 +238,23 @@ def onboarding(request, driver_id=None):
         with transaction.atomic():
             user = User.objects.select_for_update().get(pk=user.pk)
             profile, _ = DriverProfile.objects.get_or_create(user=user)
-            prepare_profile_edit(user, profile)
+            prepare_profile_edit(profile)
             serializer = ProfileSerializer(profile, data=request.data, partial=True)
             serializer.is_valid(raise_exception=True)
             previous_license = profile.license_number
             serializer.save()
+            if profile.status == "submitted":
+                validate_driver_national_id_claim(profile)
             if profile.license_number != previous_license:
                 user.credentials.filter(kind__in=LICENSE_CREDENTIALS).update(status="rejected", note="")
             user.refresh_from_db()
             invalidate(user, profile)
             audit(user, "driver.profile", profile)
+    if request.method == "GET" and user.pk != request.user.pk:
+        profile = getattr(user, "driver_profile", None)
+        if profile:
+            mark_dossier_seen(request.user, profile)
+            user.refresh_from_db()
     return Response(profile_data(user))
 
 
@@ -275,7 +269,7 @@ def credential_upload(request):
     if kind not in dict(DriverCredential.KINDS):
         raise ValidationError("نوع مدرک معتبر نیست.")
     profile, _ = DriverProfile.objects.get_or_create(user=user)
-    prepare_profile_edit(user, profile)
+    prepare_profile_edit(profile)
     if profile.license_number and kind not in LICENSE_CREDENTIALS:
         raise ValidationError("عکس گواهینامه یا سلفی با گواهینامه را انتخاب کنید.")
     if len(request.FILES.getlist("file")) != 1:
@@ -338,6 +332,11 @@ def credential_download(request, pk):
         and doc.driver_id != request.user.pk
     ):
         raise PermissionDenied()
+    if request.user.role == "operator" or request.user.is_superuser:
+        profile = getattr(doc.driver, "driver_profile", None)
+        if profile:
+            mark_dossier_seen(request.user, profile)
+            doc.refresh_from_db()
     try:
         return FileResponse(
             doc.file.open("rb"), as_attachment=request.query_params.get("preview") != "1",
@@ -349,20 +348,7 @@ def credential_download(request, pk):
         raise NotFound("فایل این مدرک پیدا نشد.") from error
 
 
-@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
-@api_view(["POST"])
-@transaction.atomic
-def onboarding_submit(request):
-    if request.user.role != "driver":
-        raise PermissionDenied()
-    user = User.objects.select_for_update().get(pk=request.user.pk)
-    p = get_object_or_404(DriverProfile, user=user)
-    if p.status == "submitted":
-        return Response(profile_data(user))
-    if p.status == "approved":
-        raise ValidationError(
-            "برای بررسی دوباره، ابتدا اطلاعات یا مدارک را به‌روز کنید."
-        )
+def validate_driver_dossier_details(user, p):
     if p.license_number:
         if not (p.national_id and user.first_name.strip() and user.last_name.strip()):
             raise ValidationError("اطلاعات هویتی را تکمیل کنید.")
@@ -375,27 +361,45 @@ def onboarding_submit(request):
         and vehicle.license_number == p.license_number
     )):
         raise ValidationError("اطلاعات خودرو را تکمیل کنید.")
-    valid_uploads = user.credentials.exclude(status="rejected").values_list(
-        "kind", flat=True
+
+
+def validate_driver_national_id_claim(profile):
+    if not profile.national_id:
+        raise ValidationError("کد ملی پرونده باید تکمیل شود.")
+    claims = list(
+        DriverProfile.objects.select_for_update()
+        .filter(national_id=profile.national_id)
+        .order_by("pk")
     )
+    if any(
+        item.user_id != profile.user_id and item.status in ["submitted", "approved"]
+        for item in claims
+    ):
+        raise ValidationError(
+            "کد ملی در پرونده فعال دیگری ثبت شده است؛ با پشتیبانی تماس بگیرید."
+        )
+
+
+@extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
+@api_view(["POST"])
+@transaction.atomic
+def onboarding_submit(request):
+    if request.user.role != "driver":
+        raise PermissionDenied()
+    user = User.objects.select_for_update().get(pk=request.user.pk)
+    p = get_object_or_404(DriverProfile, user=user)
+    if p.status == "submitted":
+        return Response(profile_data(user))
+    prepare_profile_edit(p)
+    validate_driver_dossier_details(user, p)
+    valid_uploads = user.credentials.exclude(status="rejected").values_list("kind", flat=True)
     if missing_credentials(valid_uploads, p):
         raise ValidationError("هر دو عکس گواهینامه را بارگذاری کنید." if p.license_number
                               else "مدارک خودرو و مدارک هویتی را تکمیل کنید.")
     if ((p.license_expiry and p.license_expiry <= timezone.localdate())
         or (not p.license_number and p.insurance_expiry <= timezone.localdate())):
         raise ValidationError("مدارک منقضی شده‌اند.")
-    claims = list(
-        DriverProfile.objects.select_for_update()
-        .filter(national_id=p.national_id)
-        .order_by("pk")
-    )
-    if any(
-        item.user_id != user.pk and item.status in ["submitted", "approved"]
-        for item in claims
-    ):
-        raise ValidationError(
-            "کد ملی در پرونده فعال دیگری ثبت شده است؛ با پشتیبانی تماس بگیرید."
-        )
+    validate_driver_national_id_claim(p)
     p.status = "submitted"
     p.submitted_at = timezone.now()
     p.save()
@@ -403,7 +407,7 @@ def onboarding_submit(request):
     return Response(profile_data(user))
 
 
-def reviewable_profile(driver_id, submission):
+def reviewable_profile(reviewer, driver_id, submission):
     # Driver edits, document uploads, and both review paths lock the same user.
     user = get_object_or_404(
         User.objects.select_for_update(), pk=driver_id, role="driver"
@@ -416,7 +420,7 @@ def reviewable_profile(driver_id, submission):
         or submission != profile.submitted_at.isoformat()
     ):
         raise ValidationError("نسخهٔ پرونده تغییر کرده است. مشخصات و فایل‌های جدید را دوباره بررسی کنید.")
-    return profile
+    return mark_dossier_seen(reviewer, profile)
 
 
 def apply_credential_review(credential, outcome, note):
@@ -431,10 +435,16 @@ def apply_credential_review(credential, outcome, note):
 
 @transaction.atomic
 def review_single_credential(reviewer, credential, outcome, note, submission):
-    profile = reviewable_profile(credential.driver_id, submission)
+    profile = reviewable_profile(reviewer, credential.driver_id, submission)
     current = get_object_or_404(DriverCredential, pk=credential.pk, driver=profile.user)
+    newly_rejected = outcome == "rejected" and current.status != "rejected"
     apply_credential_review(current, outcome, note.strip())
     audit(reviewer, "credential.review", current, {"status": outcome})
+    if newly_rejected:
+        notify_document_rejection(
+            profile.user, title=f"مدرک «{current.get_kind_display()}» رد شد",
+            reason=current.note,
+        )
 
 
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
@@ -447,13 +457,15 @@ def review_driver(request, driver_id):
     note = str(request.data.get("note", "")).strip()
     if outcome not in ["approved", "rejected"]:
         raise ValidationError("نتیجه بررسی معتبر نیست.")
-    profile = reviewable_profile(driver_id, request.data.get("submission"))
+    profile = reviewable_profile(request.user, driver_id, request.data.get("submission"))
     user = profile.user
     if outcome == "rejected" and len(note) < 5:
         raise ValidationError("دلیل رد را کامل بنویسید.")
     docs = request.data.get("documents", [])
     if not isinstance(docs, list):
         raise ValidationError("لیست بررسی مدارک نامعتبر است.")
+    original_statuses = {}
+    reviewed_documents = {}
     for item in docs:
         if not isinstance(item, dict) or item.get("status") not in [
             "approved",
@@ -462,13 +474,17 @@ def review_driver(request, driver_id):
             raise ValidationError("نتیجه مدرک نامعتبر است.")
         doc_id = serializers.IntegerField(min_value=1).run_validation(item.get("id"))
         doc = get_object_or_404(DriverCredential, driver=user, pk=doc_id)
+        original_statuses.setdefault(doc_id, doc.status)
         apply_credential_review(doc, item["status"], str(item.get("note", "")).strip())
+        reviewed_documents[doc_id] = doc
     if outcome == "approved":
         accepted = set(
             user.credentials.filter(status="approved").values_list("kind", flat=True)
         )
         if missing_credentials(accepted, profile):
             raise ValidationError("تمام مدارک الزامی باید جداگانه تأیید شوند.")
+        validate_driver_dossier_details(user, profile)
+        validate_driver_national_id_claim(profile)
         if (
             (profile.license_expiry and profile.license_expiry <= timezone.localdate())
             or (not profile.license_number and (
@@ -484,10 +500,23 @@ def review_driver(request, driver_id):
     user.verified = outcome == "approved"
     user.save(update_fields=["verified"])
     audit(request.user, "driver.review", profile, {"status": outcome})
-    notify_one(
-        user=user, kind="document", title="پرونده رانندگی: " + profile.get_status_display(),
-        body="مدارک شما تأیید شد و می‌توانید بار قبول کنید." if outcome == "approved" else profile.review_note[:500],
-    )
+    rejected_documents = [
+        f"{doc.get_kind_display()} — {doc.note[:100]}"
+        for doc in reviewed_documents.values()
+        if doc.status == "rejected" and original_statuses[doc.pk] != "rejected"
+    ]
+    if outcome == "approved":
+        notify_one(
+            user=user, kind="document", title="پرونده رانندگی: " + profile.get_status_display(),
+            body="مدارک الزامی شما تأیید شد و می‌توانید بار قبول کنید.",
+        )
+    if outcome == "rejected" or rejected_documents:
+        if outcome == "rejected":
+            title = "پرونده رانندگی نیاز به اصلاح دارد"
+            rejected_documents.insert(0, profile.review_note[:180])
+        else:
+            title = "مدرک رانندگی نیاز به اصلاح دارد"
+        notify_document_rejection(user, title=title, reason="\n".join(rejected_documents))
     return Response(profile_data(user))
 
 

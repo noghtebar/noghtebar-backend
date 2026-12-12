@@ -1,0 +1,24 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<div class="alamut-review">
+    <p><a href="{{ change_url }}">بازگشت به پرونده</a></p>
+    {% if support_threads %}
+    <details class="alamut-card">
+        <summary>مشاهدهٔ مکاتبه‌های اخیر این کاربر</summary>
+        <ul>
+            {% for ticket, url in support_threads %}
+            <li><a href="{{ url }}" target="_blank" rel="noopener">#{{ ticket.pk }} · {{ ticket.subject }}</a></li>
+            {% endfor %}
+        </ul>
+    </details>
+    {% else %}
+    <p class="alamut-callout">برای ثبت اصلاح، ابتدا باید مکاتبهٔ پشتیبانی برای همین کاربر ثبت شود.</p>
+    {% endif %}
+    <form method="post" enctype="multipart/form-data" class="alamut-card">
+        {% csrf_token %}
+        <p>با جایگزینی مدرک یا تغییر کد ملی یا شمارهٔ گواهینامه، پروندهٔ تأییدشده یا ردشده دوباره برای بررسی باز می‌شود.</p>
+        {{ form.as_p }}
+        <button type="submit" class="default">ثبت اصلاح پرونده</button>
+    </form>
+</div>
+{% endblock %}

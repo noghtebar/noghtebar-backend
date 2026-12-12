@@ -26,6 +26,14 @@ def notify_one(**fields):
 
 
 @transaction.atomic
+def notify_document_rejection(user, *, title, reason):
+    instructions = "جزئیات در «پرونده و مدارک من» است. برای اصلاح اطلاعات یا ارسال مدرک جدید به مرکز پشتیبانی پیام بفرستید."
+    reason = reason.strip()[:500 - len(instructions) - 1]
+    body = f"{reason}\n{instructions}" if reason else instructions
+    notify_one(user=user, kind="document", title=title, body=body)
+
+
+@transaction.atomic
 def notify_many(notices):
     notices = list(notices)
     pushed = []

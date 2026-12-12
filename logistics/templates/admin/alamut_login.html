@@ -6,6 +6,8 @@
     {% if user.is_authenticated %}
     <p class="errornote">حساب فعلی اجازهٔ ورود به این بخش را ندارد.</p>
     {% endif %}
+    {% if sms_notice %}<p role="status">{{ sms_notice }}</p>{% endif %}
+    {% if development_sms_code %}<p>کد ورود توسعه <code dir="ltr">{{ development_sms_code }}</code></p>{% endif %}
     <form action="{{ app_path }}" method="post" id="login-form">
         {% csrf_token %}
         {% for field in form %}
@@ -15,6 +17,7 @@
             <label>{{ field }} {{ field.label }}</label>
             {% else %}
             {{ field.label_tag }} {{ field }}
+            {% if field.name == "phone" %}<button type="submit" name="send_sms" value="1" formnovalidate>دریافت یا ارسال دوبارهٔ کد</button>{% endif %}
             {% endif %}
         </div>
         {% endfor %}

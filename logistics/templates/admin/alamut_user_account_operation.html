@@ -1,0 +1,23 @@
+{% extends "admin/base_site.html" %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">پیشخوان</a>
+    &rsaquo; <a href="{% url 'admin:logistics_user_changelist' %}">کاربران</a>
+    &rsaquo; <a href="{% url 'admin:logistics_user_change' target.pk %}">{{ target }}</a>
+    &rsaquo; {{ title }}
+</div>
+{% endblock %}
+
+{% block content %}
+<form method="post">
+    {% csrf_token %}
+    <p>حساب {{ target }} · {{ target.get_role_display }}</p>
+    <p>با ثبت تغییر، کاربر باید دوباره وارد حساب شود.</p>
+    {{ form.as_p }}
+    <div class="submit-row">
+        <a href="{% url 'admin:logistics_user_change' target.pk %}">انصراف</a>
+        <input type="submit" value="ثبت تغییر">
+    </div>
+</form>
+{% endblock %}

@@ -6,7 +6,8 @@ from contextlib import suppress
 from channels.db import database_sync_to_async
 from django.conf import settings
 
-from channels.auth import AuthMiddlewareStack
+from channels.auth import AuthMiddleware
+from channels.sessions import CookieMiddleware, SessionMiddleware
 from channels.routing import ProtocolTypeRouter, URLRouter
 from django.core.asgi import get_asgi_application
 from django.contrib.staticfiles.handlers import ASGIStaticFilesHandler
@@ -18,6 +19,7 @@ if settings.DEBUG:
     django_application = ASGIStaticFilesHandler(django_application)
 
 from logistics.consumers import PortalEvents
+from logistics.local_panels import LocalPanelSocketCookies
 from logistics.management.commands.deliver_realtime import drain
 
 
@@ -49,7 +51,7 @@ async def lifespan(scope, receive, send):
 application = ProtocolTypeRouter({
     "lifespan": lifespan,
     "http": django_application,
-    "websocket": AuthMiddlewareStack(URLRouter([
+    "websocket": CookieMiddleware(LocalPanelSocketCookies(SessionMiddleware(AuthMiddleware(URLRouter([
         path("ws/v1/events/", PortalEvents.as_asgi()),
-    ])),
+    ]))))),
 })

@@ -2,7 +2,20 @@ import uuid
 from urllib.parse import urlsplit
 
 from django.conf import settings
+from django.contrib.auth import logout
 from django.http import JsonResponse
+
+from .session_policy import session_expired
+
+
+class SessionDeadline:
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        if request.user.is_authenticated and session_expired(request.session, request.user):
+            logout(request)
+        return self.get_response(request)
 
 
 class HostAccess:
@@ -11,6 +24,18 @@ class HostAccess:
 
     def __call__(self, request):
         if not settings.MULTI_APP:
+            role = getattr(request, "portal_role", None)
+            if role and request.user.is_authenticated and request.user.role != role:
+                path = request.path
+                if not (
+                    role == "operator"
+                    and request.user.is_superuser
+                    and path.startswith(("/django-admin/", "/api/credentials/"))
+                ):
+                    return JsonResponse(
+                        {"detail": "با حساب همین برنامه وارد شوید.", "code": "not_authenticated"},
+                        status=403,
+                    )
             return self.get_response(request)
         host = request.get_host().lower()
         origins = {

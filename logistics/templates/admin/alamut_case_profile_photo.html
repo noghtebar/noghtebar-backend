@@ -1,0 +1,6 @@
+{% if profile_photo_url %}
+<figure class="alamut-case-photo">
+    <img class="alamut-attachment-image" src="{{ profile_photo_url }}" alt="عکس پروفایل" loading="lazy">
+    <figcaption><a class="alamut-download" href="{{ profile_photo_url }}?download=1">دانلود عکس پروفایل</a></figcaption>
+</figure>
+{% endif %}

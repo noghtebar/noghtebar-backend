@@ -1,12 +1,12 @@
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import call, patch
 import pyotp
 from django.conf import settings
 from django.test import TestCase, Client, override_settings
 from django.core.cache import cache
 from django.urls import reverse
 from django.utils import timezone
-from logistics.models import User, Shipment, AuditLog, Article, Lead, AccountSecurity
+from logistics.models import AdminPhoneLoginCode, User, Shipment, AuditLog, Article, Lead, AccountSecurity
 from logistics.security import decrypt
 
 
@@ -54,6 +54,52 @@ class HostIsolationTests(TestCase):
         response = self.client.post("/api/auth/register/", {"role": "owner", "phone": "09120008763"}, HTTP_HOST="owner.example.test")
         self.assertEqual(response.status_code, 410)
         self.assertFalse(User.objects.filter(phone="09120008763").exists())
+
+
+@override_settings(
+    DEBUG=True, MULTI_APP=False, LOCAL_LOGIN_CODES=True,
+    SITE_PUBLIC_URL="http://127.0.0.1:3005", APP_PUBLIC_URL="http://127.0.0.1:3005",
+    SESSION_COOKIE_SECURE=False, CSRF_COOKIE_SECURE=False,
+)
+class LocalPanelIsolationTests(TestCase):
+    def test_logins_logout_and_referrer_keep_each_panels_session(self):
+        cache.clear()
+        client = Client(enforce_csrf_checks=True, HTTP_HOST="127.0.0.1:8002")
+        for index, role in enumerate(("owner", "driver", "inspector", "operator")):
+            phone = f"0912000922{index}"
+            User.objects.create_user(username=role, phone=phone, role=role, is_staff=role == "operator")
+            headers = {"HTTP_X_ALAMUT_PANEL": role}
+            csrf = client.get("/api/auth/csrf/", **headers)
+            csrf_name = f"{settings.CSRF_COOKIE_NAME}_{role}"
+            self.assertIn(csrf_name, csrf.cookies)
+            token = csrf.json()["csrfToken"]
+            payload = {"phone": phone, "role": role}
+            request = client.post(
+                "/api/auth/otp/request/", payload, HTTP_X_CSRFTOKEN=token, **headers,
+            )
+            self.assertEqual(request.json()["demo_code"], "1234")
+            login = client.post(
+                "/api/auth/otp/verify/", {**payload, "code": "1234"},
+                HTTP_X_CSRFTOKEN=token, **headers,
+            )
+            self.assertEqual(login.status_code, 200, login.json())
+            session_name = f"{settings.SESSION_COOKIE_NAME}_{role}"
+            self.assertTrue(login.cookies[session_name]["httponly"])
+            self.assertNotIn(settings.SESSION_COOKIE_NAME, login.cookies)
+
+        for role, panel in (("owner", "owner"), ("driver", "driver"),
+                            ("inspector", "inspector"), ("operator", "admin")):
+            response = client.get("/api/auth/me/", HTTP_REFERER=f"http://127.0.0.1:3005/{panel}/settings")
+            self.assertEqual(response.json()["role"], role)
+        self.assertEqual(client.get("/django-admin/").status_code, 200)
+
+        headers = {"HTTP_X_ALAMUT_PANEL": "driver"}
+        token = client.get("/api/auth/csrf/", **headers).json()["csrfToken"]
+        response = client.post("/api/auth/logout/", {}, HTTP_X_CSRFTOKEN=token, **headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.cookies[f"{settings.SESSION_COOKIE_NAME}_driver"]["max-age"], 0)
+        self.assertEqual(client.get("/api/auth/me/", **headers).json()["code"], "not_authenticated")
+        self.assertEqual(client.get("/api/auth/me/", HTTP_X_ALAMUT_PANEL="owner").json()["role"], "owner")
 
 
 @override_settings(MULTI_APP=False, SECURE_SSL_REDIRECT=False)
@@ -115,11 +161,12 @@ class DjangoOperationsTests(TestCase):
         login_page = self.client.get(login_url)
         self.assertContains(login_page, 'name="remember"')
         self.assertContains(login_page, 'id="id_remember" checked')
-        credentials = {"username": self.operator.username, "password": "StrongTest!2026"}
+        credentials = {"username": self.operator.username, "password": "StrongTest!2026", "phone": self.operator.phone}
 
         for remember in (True, False):
             with self.subTest(remember=remember):
                 form = {**credentials, **({"remember": "on"} if remember else {})}
+                form["sms_code"] = self.operator_sms_code(admin=True)
                 response = self.client.post(login_url, form)
                 self.assertEqual(response.status_code, 302)
                 cookie = response.cookies[settings.SESSION_COOKIE_NAME]
@@ -129,13 +176,88 @@ class DjangoOperationsTests(TestCase):
                 self.client.post(reverse("admin:logout"))
                 self.assertEqual(self.client.get(reverse("admin:index")).status_code, 302)
 
+    def operator_sms_code(self, *, admin=False):
+        with patch("logistics.sms.send_pattern_sms", return_value={"sent": True}) as send:
+            path = reverse("admin:login") if admin else "/api/auth/otp/request/"
+            data = {"phone": self.operator.phone, **({"send_sms": "1"} if admin else {"role": "operator"})}
+            response = self.client.post(path, data)
+            self.assertEqual(response.status_code, 200)
+        return send.call_args.args[1]
+
+    @override_settings(
+        DJANGO_ADMIN_SHARED_SMS_USERNAME="staff",
+        DJANGO_ADMIN_SHARED_SMS_RECIPIENTS=("09120008771", "09120008772"),
+    )
+    @patch("logistics.sms.send_pattern_sms", return_value={"sent": True})
+    @patch("logistics.driver_flow.secrets.randbelow", side_effect=[5432, 6789])
+    def test_shared_admin_sms_preserves_existing_phone_ownership_and_admin_checks(self, random_code, send):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.client.logout()
+        login_url = reverse("admin:login")
+        primary, alternate = settings.DJANGO_ADMIN_SHARED_SMS_RECIPIENTS
+        second_owner = User.objects.create_user(username="second-owner", role="owner", phone=alternate)
+        credentials = {"username": self.operator.username, "password": "StrongTest!2026", "phone": alternate}
+        send_request = {**credentials, "send_sms": "1"}
+
+        bad_password = self.client.post(login_url, {**send_request, "password": "wrong"})
+        send.assert_not_called()
+        good_password = self.client.post(login_url, send_request)
+        self.assertEqual(good_password.context["sms_notice"], bad_password.context["sms_notice"])
+        self.assertEqual(send.call_args_list, [call(primary, "5432"), call(alternate, "5432")])
+        self.assertNotContains(good_password, credentials["password"])
+
+        portal_request = {"phone": primary, "role": "owner"}
+        self.assertEqual(self.client.post("/api/auth/otp/request/", portal_request).status_code, 200)
+        self.assertEqual(send.call_args, call(primary, "6789"))
+        self.assertNotEqual(
+            self.client.post("/api/auth/otp/verify/", {**portal_request, "code": "5432"}).status_code, 200,
+        )
+        self.assertEqual(self.client.post(login_url, {**credentials, "sms_code": "6789"}).status_code, 200)
+        self.assertEqual(self.client.post(login_url, {**credentials, "sms_code": "5432"}).status_code, 302)
+        self.client.logout()
+        self.assertEqual(self.client.post(login_url, {**credentials, "sms_code": "5432"}).status_code, 200)
+        self.assertEqual(
+            self.client.post("/api/auth/otp/verify/", {**portal_request, "code": "6789"}).status_code, 200,
+        )
+        self.assertEqual(User.objects.get(phone=primary), self.owner)
+        self.assertEqual(User.objects.get(phone=alternate), second_owner)
+
+    @override_settings(
+        DJANGO_ADMIN_SHARED_SMS_USERNAME="staff",
+        DJANGO_ADMIN_SHARED_SMS_RECIPIENTS=("09120008771", "09120008772"),
+    )
+    @patch("logistics.sms.send_pattern_sms", side_effect=[{"sent": True}, {"sent": False}])
+    def test_shared_admin_sms_rejects_code_when_either_send_fails(self, send):
+        self.client.logout()
+        login_url = reverse("admin:login")
+        credentials = {"username": self.operator.username, "password": "StrongTest!2026", "phone": self.owner.phone}
+        self.assertEqual(self.client.post(login_url, {**credentials, "send_sms": "1"}).status_code, 200)
+        code = send.call_args.args[1]
+        self.assertEqual(send.call_count, 2)
+        self.assertFalse(AdminPhoneLoginCode.objects.get(phone=self.operator.phone).delivered)
+        self.assertEqual(self.client.post(login_url, {**credentials, "sms_code": code}).status_code, 200)
+
+    @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=True, SITE_PUBLIC_URL="http://127.0.0.1:3005")
+    @patch("logistics.sms.send_pattern_sms")
+    def test_admin_console_displays_the_local_code(self, send):
+        self.client.logout()
+        response = self.client.post(reverse("admin:login"), {
+            "phone": self.operator.phone,
+            "send_sms": "1",
+        })
+        self.assertContains(response, "کد ورود توسعه")
+        self.assertEqual(response.context["development_sms_code"], "1234")
+        send.assert_not_called()
+
     def test_operator_api_login_honors_remember_when_selected(self):
         self.client.logout()
-        credentials = {"username": self.operator.username, "password": "StrongTest!2026"}
+        credentials = {"username": self.operator.username, "password": "StrongTest!2026", "phone": self.operator.phone}
         for remember in (True, False):
             with self.subTest(remember=remember):
                 cache.clear()
-                response = self.client.post("/api/auth/login/", {**credentials, "remember": remember},
+                response = self.client.post("/api/auth/login/", {**credentials, "remember": remember,
+                                                                 "sms_code": self.operator_sms_code()},
                                             content_type="application/json")
                 self.assertEqual(response.status_code, 200, response.data)
                 cookie = response.cookies[settings.SESSION_COOKIE_NAME]
@@ -153,7 +275,9 @@ class DjangoOperationsTests(TestCase):
         result = self.client.post(path, {"action": "enable", "code": codes.at(mocked_time.return_value - 30)})
         self.assertEqual(result.status_code, 302)
         self.client.logout()
-        credentials = {"username": self.operator.username, "password": "StrongTest!2026"}
+        credentials = {"username": self.operator.username, "password": "StrongTest!2026", "phone": self.operator.phone}
+        credentials["sms_code"] = self.operator_sms_code(admin=True)
         self.assertEqual(self.client.post(reverse("admin:login"), credentials).status_code, 200)
+        credentials["sms_code"] = self.operator_sms_code(admin=True)
         credentials["code"] = codes.at(mocked_time.return_value)
         self.assertEqual(self.client.post(reverse("admin:login"), credentials).status_code, 302)

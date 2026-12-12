@@ -3,6 +3,7 @@
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
@@ -260,11 +261,17 @@ def create_inspector(user, full_name, phone, notes=""):
     return account
 
 
+def unassign_open_inspections(inspector):
+    return Shipment.objects.filter(inspector=inspector).exclude(
+        status__in=CLOSED
+    ).update(inspector=None, updated_at=timezone.now())
+
+
 @transaction.atomic
 def update_inspector(user, inspector_id, payload):
     if user.role != "operator":
         raise PermissionDenied()
-    inspector = User.objects.select_for_update().get(pk=inspector_id, role="inspector")
+    inspector = get_object_or_404(User.objects.select_for_update(), pk=inspector_id, role=User.Role.INSPECTOR)
     account, _ = InspectorAccount.objects.get_or_create(user=inspector)
     if "full_name" in payload:
         first, last = _split_name(payload.get("full_name"))
@@ -284,10 +291,7 @@ def update_inspector(user, inspector_id, payload):
         active = payload.get("is_active") in [True, "true", "1", 1]
         inspector.is_active = active
         if not active:
-            open_loads = Shipment.objects.filter(inspector=inspector).exclude(
-                status__in=["completed", "cancelled"]
-            )
-            unassigned = open_loads.update(inspector=None, updated_at=timezone.now())
+            unassigned = unassign_open_inspections(inspector)
     inspector.save()
     account.save()
     audit(user, "inspector.update", inspector, {"unassigned": unassigned})

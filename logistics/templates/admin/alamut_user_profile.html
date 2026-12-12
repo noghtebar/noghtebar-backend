@@ -1,0 +1,7 @@
+{% extends "admin/change_form.html" %}
+
+{% block object-tools-items %}
+    {% if dossier_link %}<li><a href="{{ dossier_link.1 }}">{{ dossier_link.0 }}</a></li>{% endif %}
+    {% for label, url in account_operations %}<li><a href="{{ url }}">{{ label }}</a></li>{% endfor %}
+    {{ block.super }}
+{% endblock %}

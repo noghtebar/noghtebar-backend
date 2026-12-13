@@ -5,6 +5,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 from django.core.exceptions import ImproperlyConfigured
 
+from logistics.input_validation import mobile_ok
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 load_dotenv(BASE_DIR.parent / ".env")
@@ -204,7 +206,7 @@ if DJANGO_ADMIN_SHARED_SMS_USERNAME or DJANGO_ADMIN_SHARED_SMS_RECIPIENTS:
         not DJANGO_ADMIN_SHARED_SMS_USERNAME
         or len(DJANGO_ADMIN_SHARED_SMS_RECIPIENTS) != 2
         or len(set(DJANGO_ADMIN_SHARED_SMS_RECIPIENTS)) != 2
-        or not all(re.fullmatch(r"09[0-9]{9}", number) for number in DJANGO_ADMIN_SHARED_SMS_RECIPIENTS)
+        or not all(mobile_ok(number) for number in DJANGO_ADMIN_SHARED_SMS_RECIPIENTS)
     ):
         raise ImproperlyConfigured("Shared admin SMS requires a username and two distinct mobile numbers.")
 LOCAL_LOGIN_CODES = os.getenv("LOCAL_LOGIN_CODES", "1") == "1"

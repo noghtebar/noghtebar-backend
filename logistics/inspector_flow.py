@@ -8,6 +8,7 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from .realtime import notify_one
+from .input_validation import MOBILE_ERROR, mobile_ok, normalize_digits
 from .models import Inspection, InspectionPhoto, InspectorAccount, Shipment, User
 from .services import audit, event
 
@@ -238,9 +239,9 @@ def _split_name(full_name):
 def create_inspector(user, full_name, phone, notes=""):
     if user.role != "operator":
         raise PermissionDenied()
-    phone = str(phone or "").strip()
-    if len(phone) != 11 or not phone.startswith("09") or not phone.isdigit():
-        raise ValidationError("شماره موبایل معتبر نیست.")
+    phone = normalize_digits(phone)
+    if not mobile_ok(phone):
+        raise ValidationError(MOBILE_ERROR)
     if User.objects.filter(phone=phone).exists():
         raise ValidationError("این شماره قبلاً ثبت شده است.")
     first, last = _split_name(full_name)
@@ -278,9 +279,9 @@ def update_inspector(user, inspector_id, payload):
         inspector.first_name = first
         inspector.last_name = last
     if "phone" in payload:
-        phone = str(payload.get("phone") or "").strip()
-        if len(phone) != 11 or not phone.startswith("09") or not phone.isdigit():
-            raise ValidationError("شماره موبایل معتبر نیست.")
+        phone = normalize_digits(payload["phone"])
+        if not mobile_ok(phone):
+            raise ValidationError(MOBILE_ERROR)
         if User.objects.exclude(pk=inspector.pk).filter(phone=phone).exists():
             raise ValidationError("این شماره قبلاً ثبت شده است.")
         inspector.phone = phone

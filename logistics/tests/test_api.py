@@ -662,7 +662,7 @@ class FreightTests(TestCase):
         )
         self.assertEqual(
             self.post(
-                "contact/", {"name": "Test", "phone": "09120000008", "message": "Hello"}
+                "contact/", {"name": "Test", "phone": "٠٩١٢٠٠٠٠٠٠٨", "message": "Hello"}
             ).status_code,
             201,
         )
@@ -695,7 +695,7 @@ class FreightTests(TestCase):
                 loading_method="forklift",
                 unloading_method="manual",
                 recipient_national_id="1234567891",
-                recipient_postal_code="1234567890",
+                recipient_postal_code="1347698214",
                 insurance_requested=True,
             ),
         )
@@ -761,7 +761,7 @@ class FreightTests(TestCase):
         self.assertEqual(reviewed.data["status"], "resolved")
         me = self.client.patch(
             "/api/auth/me/",
-            {"national_id": "1000000001", "postal_code": "1234567890"},
+            {"national_id": "1000000001", "postal_code": "1347698214"},
             format="json",
         )
         self.assertEqual(me.status_code, 200, me.data)
@@ -870,7 +870,12 @@ class FreightTests(TestCase):
         )
         self.assertEqual(uploaded_avatar.status_code, 200, uploaded_avatar.data)
         self.assertTrue(selfie.data["editable"])
-        self.assertEqual(self.client.patch("/api/auth/me/", {"postal_code": "1230000400"}, format="json").status_code, 200)
+        invalid_postal = self.client.patch("/api/auth/me/", {"postal_code": "1230000400"}, format="json")
+        self.assertEqual(invalid_postal.status_code, 400, invalid_postal.data)
+        self.assertIn("postal_code", invalid_postal.data)
+        saved = self.client.patch("/api/auth/me/", {"postal_code": "۱۳۴۷۶۰۰۴۰۰"}, format="json")
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.assertEqual(saved.data["postal_code"], "1347600400")
         newer = self.client.post(
             f"/api/owner-identity/{identity.pk}/files/",
             {"slot": "document", "file": SimpleUploadedFile("new-card.png", png, content_type="image/png")},
@@ -894,7 +899,7 @@ class FreightTests(TestCase):
         self.assertEqual(admin_client.get(review_url).status_code, 200)
         identity.refresh_from_db()
         self.assertIsNotNone(identity.first_seen_at)
-        self.assertEqual(self.client.patch("/api/auth/me/", {"postal_code": "1230000500"}, format="json").status_code, 403)
+        self.assertEqual(self.client.patch("/api/auth/me/", {"postal_code": "1347600500"}, format="json").status_code, 403)
         self.assertEqual(self.post(f"owner-identity/{identity.pk}/submit/", {}).status_code, 403)
         self.assertEqual(self.client.post(
             f"/api/owner-identity/{identity.pk}/files/",

@@ -5,6 +5,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError, PermissionDenied
 from .realtime import enqueue, notify_many, notify_one
+from .input_validation import digits_ok, national_id_ok, normalize_digits
 from .models import *
 
 ACTIVE_TRIP = [
@@ -88,18 +89,12 @@ def driver_documents_valid(user):
     )
 
 
-def national_id_ok(value):
-    if not value or len(value) != 10 or not value.isdigit() or len(set(value)) == 1:
-        return False
-    total = sum(int(value[i]) * (10 - i) for i in range(9)) % 11
-    return int(value[9]) == (total if total < 2 else 11 - total)
-
-
 def owner_identity_fields_complete(user):
-    postal = user.postal_code or ""
+    # Existing verified profiles may predate the postal code prefix checks.
     return bool(
         user.first_name.strip() and user.last_name.strip()
-        and national_id_ok(user.national_id) and len(postal) == 10 and postal.isdigit()
+        and national_id_ok(user.national_id)
+        and digits_ok(normalize_digits(user.postal_code), 10)
     )
 
 
@@ -108,8 +103,7 @@ def owner_ready(user):
         return True
     if not national_id_ok(user.national_id):
         return False
-    postal = user.postal_code or ""
-    if not (len(postal) == 10 and postal.isdigit()):
+    if not digits_ok(normalize_digits(user.postal_code), 10):
         return False
     try:
         identity = user.owner_identity

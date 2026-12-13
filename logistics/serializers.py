@@ -1,22 +1,36 @@
-import re
-
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
 from drf_spectacular.types import OpenApiTypes
 from .models import *
-from .services import dossier_locked, driver_market_enabled, national_id_ok, owner_block_message
+from .identity_fields import ascii_digits, mobile_ok, national_id_ok, normalize_phone, ten_digits
+from .services import dossier_locked, driver_market_enabled, owner_block_message
 from .places import TEHRAN_ZONES, haversine, lookup
 from .vehicle_matching import TRACTOR_KINDS, TRAILER_LABELS, TRAILER_VARIANTS
 
 
 def clean_national_id(value):
-    if not value:
-        return ""
-    if not national_id_ok(value):
+    value = ascii_digits(value)
+    if value and not national_id_ok(value):
         raise serializers.ValidationError("کد ملی ۱۰ رقمی معتبر وارد کنید.")
     return value
+
+
+
+def clean_postal_code(value):
+    value = ascii_digits(value)
+    if value and not ten_digits(value):
+        raise serializers.ValidationError("کد پستی ۱۰ رقمی وارد کنید.")
+    return value
+
+
+class MobileField(serializers.CharField):
+    def to_internal_value(self, data):
+        phone = normalize_phone(super().to_internal_value(data))
+        if not mobile_ok(phone):
+            raise serializers.ValidationError("شماره موبایل معتبر نیست.")
+        return phone
 
 
 class UserSerializer(serializers.ModelSerializer):
@@ -111,9 +125,7 @@ class UserSerializer(serializers.ModelSerializer):
         return value
 
     def validate_postal_code(self, value):
-        if value and (len(value) != 10 or not value.isdigit()):
-            raise serializers.ValidationError("کد پستی ۱۰ رقمی وارد کنید.")
-        return value
+        return clean_postal_code(value)
 
 
 class VehicleSerializer(serializers.ModelSerializer):
@@ -247,6 +259,7 @@ class ShipmentSerializer(serializers.ModelSerializer):
     inspections = InspectionSerializer(many=True, read_only=True)
     documents = DocumentSerializer(many=True, read_only=True)
     locations = serializers.SerializerMethodField()
+    recipient_phone = MobileField()
     recipient_is_self = serializers.BooleanField(write_only=True, required=False)
     trailer_variants = serializers.ListField(
         child=serializers.ChoiceField(choices=list(TRAILER_LABELS)),
@@ -387,10 +400,14 @@ class ShipmentSerializer(serializers.ModelSerializer):
     def validate_unloading_method(self, value):
         return self._handling(value, "روش تخلیه")
 
+    def validate_recipient_national_id(self, value):
+        # Older shipments may contain a code that was only checked for length.
+        if self.instance and value == self.instance.recipient_national_id:
+            return value
+        return clean_national_id(value)
+
     def validate_recipient_postal_code(self, value):
-        if value and not re.fullmatch(r"[0-9]{10}", value):
-            raise serializers.ValidationError("کد پستی ۱۰ رقمی وارد کنید.")
-        return value
+        return clean_postal_code(value)
 
     def validate_pickup_window(self, value):
         allowed = {"08-12", "12-16", "16-20", "20-24"}
@@ -433,8 +450,6 @@ class ShipmentSerializer(serializers.ModelSerializer):
         if not tractor:
             if data.get("trailer_variants"):
                 raise serializers.ValidationError({"tractor_type": "نوع کشنده را انتخاب کنید."})
-            if "recipient_national_id" in data:
-                data["recipient_national_id"] = clean_national_id(data["recipient_national_id"])
             return data
 
         variants = value("trailer_variants") or []
@@ -449,15 +464,6 @@ class ShipmentSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"cargo_note": "برای سایر، توضیح ۲ تا ۱۵۰ نویسه‌ای وارد کنید."})
         if data.get("weight", 0) > 40:
             raise serializers.ValidationError({"weight": "وزن بار حداکثر ۴۰ تن است."})
-        national_id = value("recipient_national_id")
-        if national_id and not re.fullmatch(r"[0-9]{10}", national_id):
-            raise serializers.ValidationError({"recipient_national_id": "کد ملی گیرنده باید ۱۰ رقم باشد."})
-        postal_code = value("recipient_postal_code")
-        if self_recipient is False and postal_code and (
-            re.search(r"[02]", postal_code[:5]) or postal_code[4] == "5"
-            or len(set(postal_code[:4])) == 1
-        ):
-            raise serializers.ValidationError({"recipient_postal_code": "کد پستی گیرنده معتبر نیست."})
         if len((value("recipient_name") or "").strip()) < 2:
             raise serializers.ValidationError({"recipient_name": "نام گیرنده را کامل وارد کنید."})
         for side, label in (("origin", "مبدأ"), ("destination", "مقصد")):

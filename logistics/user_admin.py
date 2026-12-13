@@ -13,7 +13,7 @@ from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.debug import sensitive_post_parameters
 
-from .driver_flow import normalize_phone
+from .identity_fields import ascii_digits, national_id_ok, normalize_phone, ten_digits
 from .inspector_flow import unassign_open_inspections
 from .models import (
     AdminPhoneLoginCode,
@@ -24,9 +24,8 @@ from .models import (
     Shipment,
     User,
 )
-from .services import audit, national_id_ok
+from .services import audit
 
-DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
 REVIEW_LABELS = {
     "approved": "تأیید شده",
     "pending": "در انتظار بررسی",
@@ -58,7 +57,7 @@ class ProfileForm(UserChangeForm):
     capabilities = forms.JSONField(label="سطوح دسترسی", required=False)
 
     def clean_national_id(self):
-        value = self.cleaned_data["national_id"].translate(DIGITS)
+        value = ascii_digits(self.cleaned_data["national_id"])
         if "national_id" in self.changed_data and value:
             if not national_id_ok(value):
                 raise ValidationError("کد ملی معتبر وارد کنید.")
@@ -71,11 +70,11 @@ class ProfileForm(UserChangeForm):
         return value
 
     def clean_postal_code(self):
-        value = self.cleaned_data["postal_code"].translate(DIGITS)
+        value = ascii_digits(self.cleaned_data["postal_code"])
         if (
             "postal_code" in self.changed_data
             and value
-            and not (len(value) == 10 and value.isascii() and value.isdigit())
+            and not ten_digits(value)
         ):
             raise ValidationError("کد پستی ۱۰ رقمی وارد کنید.")
         return value
@@ -131,11 +130,6 @@ class AccountOperationForm(forms.Form):
     def clean_value(self):
         value = self.cleaned_data["value"]
         if self.operation == "phone":
-            value = value.translate(DIGITS)
-            if any(
-                char not in "+-().0123456789" and not char.isspace() for char in value
-            ):
-                raise ValidationError("شمارهٔ موبایل معتبر وارد کنید.")
             value = normalize_phone(value)
             User._meta.get_field("phone").clean(value, self.target)
             if User.objects.filter(phone=value).exclude(pk=self.target.pk).exists():
@@ -349,7 +343,7 @@ class AlamutUserAdmin(UserAdmin):
         )
 
     def get_search_results(self, request, queryset, search_term):
-        term = search_term.translate(DIGITS).strip()
+        term = ascii_digits(search_term)
         results, distinct = super().get_search_results(request, queryset, term)
         if term and all(char in "+-() .0123456789" or char.isspace() for char in term):
             phone = normalize_phone(term)

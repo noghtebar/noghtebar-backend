@@ -12,6 +12,7 @@ from django.contrib.auth.hashers import make_password
 from django.core.signing import Signer, BadSignature
 from django.db import transaction
 from django.db.models import Q
+from .identity_fields import mobile_ok, normalize_phone
 from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied, Throttled, ValidationError
 
@@ -71,19 +72,6 @@ def _codes_match(signed, provided):
 
 def queue_sms(phone, body):
     SmsOutbox.objects.create(phone=phone, body=body[:500])
-
-
-def normalize_phone(phone):
-    phone = str(phone or "").strip()
-    phone = phone.translate(
-        str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
-    )
-    digits = "".join(ch for ch in phone if ch.isdigit())
-    if digits.startswith("989") and len(digits) == 12:
-        digits = "0" + digits[2:]
-    elif digits.startswith("9") and len(digits) == 10:
-        digits = "0" + digits
-    return digits
 
 
 def notify_matching_drivers(shipment):
@@ -535,7 +523,7 @@ def phone_login_limit(phone, now, *, admin):
 
 def normalize_login_phone(phone):
     phone = normalize_phone(phone)
-    if len(phone) != 11 or not phone.startswith("09") or not phone.isascii() or not phone.isdigit():
+    if not mobile_ok(phone):
         raise ValidationError("شماره موبایل معتبر نیست.")
     return phone
 

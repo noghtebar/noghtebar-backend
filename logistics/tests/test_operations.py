@@ -581,8 +581,14 @@ class OperationsTests(TestCase):
         self.assertEqual(self.client.get("/api/onboarding/").status_code, 403)
 
     def test_invalid_national_id(self):
-        for value in ["123", "0000000000", "1234567890", "۱۲۳۴۵۶۷۸۹۱"]:
+        for value in ["123", "0000000000", "1234567890", "۱۲۳۴۵۶۷۸۹۰"]:
             self.assertEqual(self.put_profile(national_id=value).status_code, 400)
+
+    def test_driver_identity_accepts_localized_digits(self):
+        response = self.put_profile(national_id="۱۲۳۴۵۶۷۸۹۱")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.driver.driver_profile.refresh_from_db()
+        self.assertEqual(self.driver.driver_profile.national_id, "1234567891")
 
     def test_invalid_age_and_expired_dates(self):
         self.assertEqual(

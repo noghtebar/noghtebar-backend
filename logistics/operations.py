@@ -17,6 +17,7 @@ from drf_spectacular.utils import extend_schema
 from drf_spectacular.types import OpenApiTypes
 from .realtime import notify_document_rejection, notify_one
 from .models import *
+from .serializers import MobileField, clean_national_id
 from .services import DOSSIER_LOCKED_MESSAGE, audit, dossier_locked, mark_dossier_seen, notify
 from .permissions import RolePermission
 
@@ -98,6 +99,7 @@ def validate_identity_image(file):
 
 
 class ProfileSerializer(serializers.ModelSerializer):
+    emergency_phone = MobileField(required=False, allow_blank=True)
     first_name = serializers.CharField(write_only=True, max_length=150, required=False)
     last_name = serializers.CharField(write_only=True, max_length=150, required=False)
 
@@ -131,19 +133,7 @@ class ProfileSerializer(serializers.ModelSerializer):
         ]
 
     def validate_national_id(self, value):
-        if not value:
-            return value
-        if (
-            len(value) != 10
-            or not value.isascii()
-            or not value.isdigit()
-            or len(set(value)) == 1
-        ):
-            raise serializers.ValidationError("کد ملی ۱۰ رقمی معتبر وارد کنید.")
-        total = sum(int(value[i]) * (10 - i) for i in range(9)) % 11
-        if int(value[9]) != (total if total < 2 else 11 - total):
-            raise serializers.ValidationError("کد ملی معتبر نیست.")
-        return value
+        return clean_national_id(value)
 
     def validate_birth_date(self, value):
         today = timezone.localdate()

@@ -1,3 +1,4 @@
+import json
 import tempfile
 from datetime import timedelta
 from io import BytesIO
@@ -190,7 +191,7 @@ class DriverFlowTests(TestCase):
         self.assertEqual(approved.status_code, 200, approved.data)
         mismatches = [
             offer(tractor_type="tandem_truck"), offer(trailer_variants=["covered"]),
-            offer(length_m="6.21"), offer(width_m="2.51"), offer(weight="24.01"),
+            offer(length_m="6.21"), offer(width_m="2.51"), offer(weight="10.01"),
         ]
         for shipment in mismatches:
             notify_matching_drivers(shipment)
@@ -213,6 +214,63 @@ class DriverFlowTests(TestCase):
             self.assertEqual(self.post(f"shipments/{shipment.pk}/accept/", {}).status_code, 404)
         accepted = self.post(f"shipments/{shipment_id}/accept/", {})
         self.assertEqual(accepted.status_code, 200, accepted.data)
+
+    def test_market_filters_legacy_vehicle_specs_and_explicit_trailer_types(self):
+        driver = self.users["driver"]
+        Vehicle.objects.filter(driver=driver).update(
+            kind="truck",
+            tractor_type="single_truck",
+            trailer_type="covered",
+            specs=json.dumps({"length": "۵٫۸-۶٫۲", "roomHeight": "2.8-3"}),
+        )
+        driver.refresh_from_db()
+        matching = self.shipment(
+            status="approved", vehicle_type="truck", tractor_type="single_truck",
+            trailer_variants=["covered"], length_m="6.20", height_m="3.00",
+        )
+        legacy = self.shipment(status="approved", vehicle_type="truck", trailer_type="مسقف")
+        mismatches = [
+            self.shipment(
+                status="approved", vehicle_type="truck", tractor_type="single_truck",
+                trailer_variants=["covered"], height_m="3.01",
+            ),
+            self.shipment(
+                status="approved", vehicle_type="truck", tractor_type="single_truck",
+                trailer_variants=["covered"], length_m="6.21",
+            ),
+            self.shipment(status="approved", vehicle_type="truck", trailer_type="مدل ناشناخته"),
+            self.shipment(
+                status="approved", vehicle_type="truck", tractor_type="single_truck",
+                trailer_variants=["covered"], weight="10.01",
+            ),
+        ]
+        self.as_role("driver")
+        response = self.client.get("/api/shipments/?tab=offered")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual({row["id"] for row in response.data["results"]}, {matching.pk, legacy.pk})
+        for shipment in mismatches:
+            with self.subTest(shipment=shipment.pk):
+                self.assertEqual(self.client.get(f"/api/shipments/{shipment.pk}/").status_code, 404)
+
+    def test_market_uses_a_khavar_drivers_registered_weight_band(self):
+        driver = self.users["driver"]
+        Vehicle.objects.filter(driver=driver).update(
+            kind="truck", tractor_type="khavar", trailer_type="covered", capacity=8,
+            specs={"weight": "۳-۵"},
+        )
+        driver.refresh_from_db()
+        self.shipment(
+            status="approved", vehicle_type="truck", tractor_type="khavar",
+            trailer_variants=["covered"], weight="5.01",
+        )
+        matching = self.shipment(
+            status="approved", vehicle_type="truck", tractor_type="khavar",
+            trailer_variants=["covered"], weight="5.00",
+        )
+
+        self.as_role("driver")
+        response = self.client.get("/api/shipments/?tab=offered")
+        self.assertEqual([row["id"] for row in response.data["results"]], [matching.pk])
 
     def test_owner_registration_validates_legacy_limits_and_recipient(self):
         payload = self.payload(

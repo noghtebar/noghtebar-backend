@@ -1360,7 +1360,10 @@ class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return Notification.objects.none()
-        return Notification.objects.filter(user=self.request.user).order_by("-created_at", "-pk")
+        notices = Notification.objects.filter(user=self.request.user)
+        if self.action == "list" and self.request.query_params.get("unread") == "1":
+            notices = notices.filter(read=False)
+        return notices.order_by("-created_at", "-pk")
 
     @extend_schema(responses=inline_serializer("NotificationSummary", fields={"unread": serializers.IntegerField(), "latest_unread_id": serializers.IntegerField(allow_null=True)}))
     @action(detail=False, methods=["get"])

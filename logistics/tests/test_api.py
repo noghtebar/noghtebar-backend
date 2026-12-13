@@ -572,10 +572,15 @@ class FreightTests(TestCase):
     def test_notifications_scoped_and_read(self):
         Notification.objects.create(user=self.other, title="Private")
         Notification.objects.create(user=self.users["owner"], title="Mine")
-        self.assertEqual(self.client.get("/api/notifications/").data["count"], 1)
+        Notification.objects.create(user=self.users["owner"], title="Already read", read=True)
+        self.assertEqual(self.client.get("/api/notifications/").data["count"], 2)
+        unread = self.client.get("/api/notifications/?unread=1").data
+        self.assertEqual([notice["title"] for notice in unread["results"]], ["Mine"])
         self.post("notifications/read_all/", {})
         self.assertTrue(Notification.objects.get(title="Mine").read)
         self.assertFalse(Notification.objects.get(title="Private").read)
+        self.assertEqual(self.client.get("/api/notifications/?unread=1").data["count"], 0)
+        self.assertEqual(self.client.get("/api/notifications/").data["count"], 2)
 
     def test_team_and_operations_operator_only(self):
         for path in ["team/", "operations/"]:

@@ -1,3 +1,4 @@
+import json
 import re
 from decimal import Decimal
 
@@ -20,6 +21,8 @@ TRAILER_VARIANTS = {
     "trailer": set(TRAILER_LABELS) - (TRUCK_VARIANTS - {"dump", "refrigerated"}) - {"covered_big"},
 }
 HEIGHT_EXEMPT = {"open", "dump", "half_edge", "edged", "side_open"}
+# Standard capacities (tonnes) of the corresponding Old Project vehicle categories.
+STANDARD_CAPACITY = {"single_truck": 10, "tandem_truck": 15, "trailer": 27}
 
 
 def fold(value):
@@ -60,21 +63,37 @@ def max_meters(raw):
     return Decimal(upper) if re.fullmatch(r"\d+(?:\.\d+)?", upper) else None
 
 
+def registered_specs(value):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    return value if isinstance(value, dict) else {}
+
+
 def matching_shipments(vehicle):
     if not vehicle or not vehicle.available:
         return Q(pk__in=[])
     tractor = resolve(vehicle.tractor_type, TRACTOR_ALIASES)
     trailer = resolve(vehicle.trailer_type, TRAILER_ALIASES)
-    legacy = Q(tractor_type="", vehicle_type=vehicle.kind)
-    legacy &= ~Q(trailer_type__in=[
-        label for kind, labels in TRAILER_ALIASES.items() if kind != trailer for label in labels
-    ])
+    # Legacy shipments may omit the body type. A stated body type must match.
+    legacy_labels = {""}
+    for label in TRAILER_ALIASES.get(trailer, ()):
+        words = re.split(r"[\s\u200c]+", label)
+        legacy_labels.update((label, "".join(words), " ".join(words), "\u200c".join(words)))
+    legacy = Q(tractor_type="", vehicle_type=vehicle.kind, trailer_type__in=legacy_labels)
     exact = Q(pk__in=[])
     if tractor and trailer:
         # Match the entire JSON string token on both SQLite and PostgreSQL.
         exact = Q(tractor_type=tractor, trailer_variants__icontains=f'"{trailer}"')
-    query = Q(weight__lte=vehicle.capacity) & (legacy | exact)
-    specs = vehicle.specs if isinstance(vehicle.specs, dict) else {}
+    specs = registered_specs(vehicle.specs)
+    capacity = min(vehicle.capacity, STANDARD_CAPACITY.get(tractor, vehicle.capacity))
+    if tractor == "khavar":
+        selected_capacity = max_meters(specs.get("weight"))
+        if selected_capacity is not None:
+            capacity = min(capacity, selected_capacity)
+    query = Q(weight__lte=capacity) & (legacy | exact)
     for field, spec in (("length_m", "length"), ("width_m", "width"), ("height_m", "roomHeight")):
         if field == "height_m" and trailer in HEIGHT_EXEMPT:
             continue

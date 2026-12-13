@@ -445,10 +445,27 @@ class ShipmentSerializer(LocalizedInputSerializer):
                 raise serializers.ValidationError({field: "ابعاد بار باید حداکثر ۲۰ متر باشد."})
 
         self_recipient = data.pop("recipient_is_self", None)
+        if not self_recipient and (self.instance is None or not self.partial):
+            missing = {
+                field: "این فیلد الزامی است."
+                for field in ("recipient_name", "recipient_phone")
+                if not data.get(field)
+            }
+            if missing:
+                raise serializers.ValidationError(missing)
         if self_recipient:
             owner = self.context["request"].user
+            recipient_name = owner.get_full_name() or owner.phone
+            max_length = self.fields["recipient_name"].max_length
+            if len(recipient_name) > max_length:
+                raise serializers.ValidationError({
+                    "recipient_name": (
+                        f"نام ثبت‌شده در حساب شما بیش از {max_length} کاراکتر است. "
+                        "برای اصلاح نام حساب با پشتیبانی تماس بگیرید."
+                    ),
+                })
             data.update(
-                recipient_name=owner.get_full_name() or owner.phone,
+                recipient_name=recipient_name,
                 recipient_phone=owner.phone,
                 recipient_national_id=owner.national_id or "",
                 recipient_postal_code=owner.postal_code or "",
@@ -503,6 +520,10 @@ class ShipmentSerializer(LocalizedInputSerializer):
     class Meta:
         model = Shipment
         fields = "__all__"
+        extra_kwargs = {
+            "recipient_name": {"required": False},
+            "recipient_phone": {"required": False},
+        }
         read_only_fields = [
             "id",
             "code",

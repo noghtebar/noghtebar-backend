@@ -422,6 +422,14 @@ class ShipmentSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({field: "ابعاد بار باید حداکثر ۲۰ متر باشد."})
 
         self_recipient = data.pop("recipient_is_self", None)
+        if not self_recipient and (self.instance is None or not self.partial):
+            missing = {
+                field: "این فیلد الزامی است."
+                for field in ("recipient_name", "recipient_phone")
+                if not data.get(field)
+            }
+            if missing:
+                raise serializers.ValidationError(missing)
         if self_recipient:
             owner = self.context["request"].user
             data.update(
@@ -483,6 +491,10 @@ class ShipmentSerializer(serializers.ModelSerializer):
     class Meta:
         model = Shipment
         fields = "__all__"
+        extra_kwargs = {
+            "recipient_name": {"required": False},
+            "recipient_phone": {"required": False},
+        }
         read_only_fields = [
             "id",
             "code",

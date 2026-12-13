@@ -6,6 +6,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction, connection
 from django.db.models import Q, Sum, Count, Max
 from django.http import FileResponse, HttpResponse
+from django.http.request import split_domain_port
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -1483,8 +1484,14 @@ class OtpRequestView(APIView):
 
     @extend_schema(request=OpenApiTypes.OBJECT, responses=PhoneCodeResponse, auth=[])
     def post(self, request):
+        template_id = None
+        if request.is_secure() and settings.SMS_WEB_OTP_TEMPLATES:
+            host, _ = split_domain_port(request.get_host())
+            template_id = settings.SMS_WEB_OTP_TEMPLATES.get(host)
         code, expires_in = request_phone_code(
-            request.data.get("phone"), phone_role(request, self.default_role)
+            request.data.get("phone"),
+            phone_role(request, self.default_role),
+            web_otp_template=template_id,
         ) or (None, PHONE_CODE_LIFETIME)
         payload = {
             "detail": "کد تأیید برای شماره مجاز صادر می‌شود.",

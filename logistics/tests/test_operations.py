@@ -351,6 +351,8 @@ class OperationsTests(TestCase):
             {
                 "kind": "truck",
                 "plate": "SECOND-TEST",
+                "tractor_type": "single_truck",
+                "trailer_type": "open",
                 "capacity": 10,
                 "license_number": "OTHER",
                 "available": True,
@@ -528,6 +530,8 @@ class OperationsTests(TestCase):
                 "plate": "TEST",
                 "capacity": 10,
                 "license_number": "TEST-LICENSE",
+                "tractor_type": "single_truck",
+                "trailer_type": "open",
                 "available": True,
             },
             format="json",

@@ -117,6 +117,21 @@ class UserSerializer(serializers.ModelSerializer):
 
 
 class VehicleSerializer(serializers.ModelSerializer):
+    def validate(self, data):
+        if not self.partial:
+            labels = {
+                "tractor_type": "نوع کشنده را انتخاب کنید.",
+                "trailer_type": "نوع گاری را انتخاب کنید.",
+            }
+            missing = {
+                field: message
+                for field, message in labels.items()
+                if not data.get(field, getattr(self.instance, field, "")).strip()
+            }
+            if missing:
+                raise serializers.ValidationError(missing)
+        return data
+
     class Meta:
         model = Vehicle
         exclude = ["driver"]

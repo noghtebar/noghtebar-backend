@@ -555,7 +555,7 @@ def check_public_phone_role(user, role):
         )
 
 
-def request_phone_code(phone, role=None, *, admin=False, recipients=None):
+def request_phone_code(phone, role=None, *, admin=False, recipients=None, web_otp_template=None):
     phone = normalize_login_phone(phone)
     user = User.objects.filter(phone=phone).only("role", "is_active").first()
     role = role or (user.role if user else None)
@@ -596,7 +596,8 @@ def request_phone_code(phone, role=None, *, admin=False, recipients=None):
     if not local and not demo:
         from .sms import send_pattern_sms
 
-        outcomes = [send_pattern_sms(recipient, code) for recipient in (recipients or (phone,))]
+        sms_options = {"template_id": web_otp_template} if web_otp_template else {}
+        outcomes = [send_pattern_sms(recipient, code, **sms_options) for recipient in (recipients or (phone,))]
         if not all(outcome.get("sent") for outcome in outcomes):
             records.objects.filter(pk=record.pk).update(expires_at=timezone.now())
             raise ValidationError("ارسال پیامک انجام نشد. کمی بعد دوباره تلاش کنید.")

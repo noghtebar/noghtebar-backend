@@ -17,21 +17,21 @@ SMS_IR_URL = "https://api.sms.ir/v1/send/verify"
 DEFAULT_BODY_ID = "577506"
 
 
-def send_pattern_sms(phone, code):
+def send_pattern_sms(phone, code, *, template_id=None):
     provider = settings.SMS_PROVIDER
     if provider == "smsir":
-        return _send_sms_ir(phone, code)
+        return _send_sms_ir(phone, code, template_id)
     if provider == "melipayamak":
-        return _send_melipayamak(phone, code)
+        return _send_melipayamak(phone, code, template_id)
     logger.warning("Unsupported login SMS provider")
     return {"sent": False, "error": "not_configured"}
 
 
-def _send_sms_ir(phone, code):
+def _send_sms_ir(phone, code, template_id):
     api_key = settings.SMS_IR_API_KEY
     parameter = settings.SMS_IR_CODE_PARAMETER
     try:
-        template_id = int(settings.SMS_IR_TEMPLATE_ID)
+        template_id = template_id or int(settings.SMS_IR_TEMPLATE_ID)
     except ValueError:
         template_id = 0
     if not api_key or not parameter or template_id <= 0:
@@ -72,12 +72,12 @@ def _send_sms_ir(phone, code):
     return {"sent": True, "provider_id": str(message_id)}
 
 
-def _send_melipayamak(phone, code):
+def _send_melipayamak(phone, code, template_id):
     username = getattr(settings, "SMS_USERNAME", "") or ""
     password = getattr(settings, "SMS_PASSWORD", "") or ""
     if not username or not password:
         return {"sent": False, "skipped": True}
-    body_id = getattr(settings, "SMS_BODY_ID", "") or DEFAULT_BODY_ID
+    body_id = template_id or getattr(settings, "SMS_BODY_ID", "") or DEFAULT_BODY_ID
     payload = urllib.parse.urlencode(
         {
             "username": username,

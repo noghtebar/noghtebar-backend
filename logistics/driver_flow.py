@@ -36,7 +36,7 @@ from .models import (
     Vehicle,
     Waybill,
 )
-from .places import CITIES, CITY_PAIRS, DRIVER_CITIES, PROVINCE_CITIES, city_key, haversine, lookup
+from .places import CITIES, CITY_PAIRS, DRIVER_CITIES, PROVINCE_CITIES, city_key, haversine, lookup, route_city_key
 from .vehicle_matching import matching_shipments, vehicle_matches
 from .services import (
     ACTIVE_TRIP,
@@ -446,7 +446,7 @@ def search_market(user, origin="", destination="", *, origin_province="", destin
             unambiguous = sum(city_name == name for city_name, _ in CITY_PAIRS) == 1
             province_field = f"{field}_province"
             qs = qs.filter(**{f"{province_field}__in": [selected_province, ""] if unambiguous else [selected_province]})
-            city_filters.append((field, name))
+            city_filters.append((field, name, province_key))
             continue
         province = query.removeprefix("استان ").strip()
         cities = PROVINCE_CITIES.get(province)
@@ -468,7 +468,10 @@ def search_market(user, origin="", destination="", *, origin_province="", destin
         return qs[:30]
     matches = []
     for shipment in qs.iterator():
-        if all(city_key(getattr(shipment, field)) == name for field, name in city_filters):
+        if all(
+            route_city_key(getattr(shipment, field), province_key) == name
+            for field, name, province_key in city_filters
+        ):
             matches.append(shipment)
             if len(matches) == 30:
                 break

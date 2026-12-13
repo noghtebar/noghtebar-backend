@@ -81,6 +81,14 @@ DRIVER_CITIES = [
 ]
 
 
+def route_city_key(label, province_key):
+    key = city_key(label)
+    if (key, province_key) in CITY_PAIRS:
+        return key
+    # Some earlier shipments stored the field label together with the city name.
+    return city_key(re.sub(r"^شهر[\s\u200c]+", "", label.strip(), count=1))
+
+
 def haversine(lat1, lng1, lat2, lng2):
     p1, p2 = math.radians(lat1), math.radians(lat2)
     dphi = math.radians(lat2 - lat1)

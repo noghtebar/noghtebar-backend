@@ -269,8 +269,8 @@ class DriverFlowTests(TestCase):
 
     def test_driver_places_use_old_project_spellings_and_distinguish_same_named_cities(self):
         target = self.shipment(status="approved", destination="بهارستان", destination_province="بوشهر")
-        self.shipment(status="approved", destination="بهارستان", destination_province="اصفهان")
-        self.shipment(status="approved", destination="بهارستان")
+        self.shipment(status="approved", destination="شهر بهارستان", destination_province="اصفهان")
+        self.shipment(status="approved", destination="شهر بهارستان")
         self.as_role("driver")
         places = self.client.get("/api/places/", {"catalog": "driver"}).data
         self.assertEqual(len(places["provinces"]), 31)
@@ -279,6 +279,17 @@ class DriverFlowTests(TestCase):
         results = self.client.get(
             "/api/shipments/route-search/", {"destination": "بهارستان", "destination_province": "بوشهر"}
         )
+        self.assertEqual([row["id"] for row in results.data], [target.pk])
+
+    def test_route_search_finds_legacy_city_prefix_for_a_unique_city(self):
+        target = self.shipment(status="approved", destination="شهر ساری")
+        self.shipment(status="approved", destination="شهر ساری", destination_province="بوشهر")
+        self.shipment(status="approved", destination="شهر ساری آزمایشی")
+        self.as_role("driver")
+        results = self.client.get(
+            "/api/shipments/route-search/", {"destination": "ساری", "destination_province": "مازندران"}
+        )
+        self.assertEqual(results.status_code, 200, results.data)
         self.assertEqual([row["id"] for row in results.data], [target.pk])
 
     def test_waybill_blocks_transit_until_photo(self):

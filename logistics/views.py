@@ -131,7 +131,7 @@ class LoginView(APIView):
             )
         if user.role in PUBLIC_PHONE_ROLES:
             raise PermissionDenied("برای ورود به این پنل از کد پیامکی استفاده کنید.")
-        from .driver_flow import normalize_phone
+        from .input_validation import normalize_phone
 
         if normalize_phone(request.data.get("phone")) != user.phone:
             raise ValidationError("شماره موبایل ثبت‌شدهٔ حساب را وارد کنید.")

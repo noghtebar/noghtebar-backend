@@ -170,12 +170,13 @@ class DriverFlowTests(TestCase):
             origin_province="تهران", origin_zone="غرب و شمال غرب",
             origin_lat=35.71, origin_lng=51.33, destination_province="خراسان رضوی",
             length_m="20.00", recipient_is_self=False,
-            recipient_national_id="1234567890", recipient_postal_code="1347698214",
+            recipient_national_id="۱۲۳۴۵۶۷۸۹۱", recipient_postal_code="۱۳۴۷۶۹۸۲۱۴",
         )
         for field, invalid in (
             ("length_m", "20.01"), ("width_m", 0), ("height_m", -1),
             ("origin_zone", "نامعتبر"), ("origin_lat", 30.1),
             ("trailer_variants", ["covered"]), ("recipient_postal_code", "1234567890"),
+            ("recipient_national_id", "1234567890"),
         ):
             with self.subTest(field=field):
                 response = self.post("shipments/", {**payload, field: invalid})
@@ -184,7 +185,8 @@ class DriverFlowTests(TestCase):
         created = self.post("shipments/", payload)
         self.assertEqual(created.status_code, 201, created.data)
         self.assertEqual(created.data["trailer_variants"], ["flatbed", "edged"])
-        self.assertEqual(created.data["recipient_national_id"], "1234567890")
+        self.assertEqual(created.data["recipient_national_id"], "1234567891")
+        self.assertEqual(created.data["recipient_postal_code"], "1347698214")
         self.assertIsNone(created.data["package_count"])
         self.assertEqual(created.data["packaging"], "")
         own = self.post("shipments/", {**payload, "recipient_is_self": True})

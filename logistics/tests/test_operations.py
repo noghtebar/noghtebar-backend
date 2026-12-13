@@ -581,7 +581,7 @@ class OperationsTests(TestCase):
         self.assertEqual(self.client.get("/api/onboarding/").status_code, 403)
 
     def test_invalid_national_id(self):
-        for value in ["123", "0000000000", "1234567890", "۱۲۳۴۵۶۷۸۹۱"]:
+        for value in ["123", "0000000000", "1234567890", "۱۲۳۴۵۶۷۸۹۰"]:
             self.assertEqual(self.put_profile(national_id=value).status_code, 400)
 
     def test_invalid_age_and_expired_dates(self):

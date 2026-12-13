@@ -20,6 +20,12 @@ from django.views.decorators.csrf import csrf_protect
 from rest_framework.exceptions import APIException
 from rest_framework.test import APIRequestFactory, force_authenticate
 
+from .input_validation import (
+    AUTHENTICATOR_CODE_LENGTH,
+    AUTHENTICATOR_INPUT_PATTERN,
+    SMS_CODE_LENGTH,
+    normalize_phone,
+)
 from .models import (
     AccountSecurity,
     DriverProfile,
@@ -74,10 +80,10 @@ class OperatorLoginForm(AdminAuthenticationForm):
     field_order = ("phone", "username", "password", "sms_code", "code", "remember")
     phone = forms.CharField(label="شماره موبایل", max_length=20,
                             widget=forms.TextInput(attrs={"type": "tel", "autocomplete": "tel"}))
-    sms_code = forms.CharField(label="کد پیامکی", max_length=4,
+    sms_code = forms.CharField(label="کد پیامکی", max_length=SMS_CODE_LENGTH,
                                widget=forms.TextInput(attrs={"inputmode": "numeric", "autocomplete": "one-time-code"}))
     code = forms.CharField(
-        label="کد ورود دومرحله‌ای", required=False, max_length=6,
+        label="کد ورود دومرحله‌ای", required=False, max_length=AUTHENTICATOR_CODE_LENGTH,
         widget=forms.TextInput(attrs={"inputmode": "numeric", "autocomplete": "one-time-code"}),
     )
     remember = forms.BooleanField(
@@ -88,7 +94,7 @@ class OperatorLoginForm(AdminAuthenticationForm):
         super().confirm_login_allowed(user)
         if user.role != "operator" and not user.is_superuser:
             raise forms.ValidationError("حساب مدیریت وارد کنید.")
-        from .driver_flow import normalize_phone, verify_phone_code
+        from .driver_flow import verify_phone_code
         from .security import verify_login
 
         shared = user.username == settings.DJANGO_ADMIN_SHARED_SMS_USERNAME
@@ -331,6 +337,7 @@ class AlamutAdminSite(admin.AdminSite):
                 "setup": setup,
                 "enabled": bool(security and security.enabled),
                 "pending": bool(security and security.pending_secret),
+                "code_pattern": AUTHENTICATOR_INPUT_PATTERN,
             },
         )
 

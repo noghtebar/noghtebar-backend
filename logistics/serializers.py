@@ -432,8 +432,17 @@ class ShipmentSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(missing)
         if self_recipient:
             owner = self.context["request"].user
+            recipient_name = owner.get_full_name() or owner.phone
+            max_length = self.fields["recipient_name"].max_length
+            if len(recipient_name) > max_length:
+                raise serializers.ValidationError({
+                    "recipient_name": (
+                        f"نام ثبت‌شده در حساب شما بیش از {max_length} کاراکتر است. "
+                        "برای اصلاح نام حساب با پشتیبانی تماس بگیرید."
+                    ),
+                })
             data.update(
-                recipient_name=owner.get_full_name() or owner.phone,
+                recipient_name=recipient_name,
                 recipient_phone=owner.phone,
                 recipient_national_id=owner.national_id or "",
                 recipient_postal_code=owner.postal_code or "",

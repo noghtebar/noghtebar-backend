@@ -73,6 +73,30 @@ class DriverFlowTests(TestCase):
         self.assertEqual(shipment.recipient_national_id, owner.national_id)
         self.assertEqual(shipment.recipient_postal_code, owner.postal_code)
 
+    def test_self_recipient_name_must_fit_the_shipment_field(self):
+        owner = self.users["owner"]
+        payload = self.payload(recipient_is_self=True)
+        payload.pop("recipient_name")
+        payload.pop("recipient_phone")
+        max_length = Shipment._meta.get_field("recipient_name").max_length
+
+        owner.first_name = "ا" * max_length
+        owner.last_name = ""
+        owner.save(update_fields=["first_name", "last_name"])
+        accepted = self.post("shipments/", payload)
+        self.assertEqual(accepted.status_code, 201, accepted.data)
+        self.assertEqual(
+            Shipment.objects.get(pk=accepted.data["id"]).recipient_name, owner.first_name
+        )
+
+        owner.first_name += "ا"
+        owner.save(update_fields=["first_name"])
+        shipment_count = Shipment.objects.count()
+        rejected = self.post("shipments/", payload)
+        self.assertEqual(rejected.status_code, 400, rejected.data)
+        self.assertIn(f"بیش از {max_length} کاراکتر", rejected.data["recipient_name"][0])
+        self.assertEqual(Shipment.objects.count(), shipment_count)
+
     def test_accept_decline_and_one_active_trip(self):
         first = self.shipment(status="approved", vehicle_type="trailer")
         second = self.shipment(status="approved", vehicle_type="trailer")

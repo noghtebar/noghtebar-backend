@@ -52,6 +52,20 @@ class SmsIrLoginTests(APITestCase):
     def setUpTestData(cls):
         User.objects.create_user(username="test-driver", phone=cls.phone, role=User.Role.DRIVER)
 
+    @override_settings(SMS_WEB_OTP_TEMPLATES={"driver.noghtebar.ir": 24680}, ALLOWED_HOSTS=["driver.noghtebar.ir"])
+    @patch("logistics.sms.urllib.request.urlopen")
+    def test_https_panel_uses_its_domain_bound_template(self, opened):
+        opened.return_value.__enter__.return_value.read.return_value = b'{"status":1,"data":{"messageId":123}}'
+        response = self.client.post(
+            "/api/auth/otp/request/",
+            {"phone": self.phone},
+            format="json",
+            secure=True,
+            HTTP_HOST="driver.noghtebar.ir",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(json.loads(opened.call_args.args[0].data)["templateId"], 24680)
+
     @patch("logistics.driver_flow.secrets.randbelow", return_value=42)
     @patch("logistics.sms.urllib.request.urlopen")
     def test_login_sends_the_code_through_sms_ir(self, opened, random_code):

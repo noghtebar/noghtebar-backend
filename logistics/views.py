@@ -859,6 +859,8 @@ class ShipmentViewSet(viewsets.ModelViewSet):
             request.user,
             request.query_params.get("origin", ""),
             request.query_params.get("destination", ""),
+            origin_province=request.query_params.get("origin_province", ""),
+            destination_province=request.query_params.get("destination_province", ""),
         )
         return Response(self.get_serializer(rows, many=True).data)
 
@@ -1538,7 +1540,10 @@ class OtpVerifyView(APIView):
 @extend_schema(responses=OpenApiTypes.OBJECT)
 @api_view(["GET"])
 def places(request):
-    return Response(places_payload(request.query_params.get("q", "")))
+    return Response(places_payload(
+        request.query_params.get("q", ""),
+        driver_catalog=request.query_params.get("catalog") == "driver",
+    ))
 
 
 @extend_schema(responses=OpenApiTypes.BINARY)

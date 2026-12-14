@@ -36,7 +36,7 @@ from .models import (
     Vehicle,
     Waybill,
 )
-from .places import CITIES, PROVINCE_CITIES, city_key, haversine, lookup
+from .places import CITIES, CITY_PAIRS, DRIVER_CITIES, PROVINCE_CITIES, city_key, haversine, lookup, route_city_key
 from .vehicle_matching import matching_shipments, vehicle_matches
 from .services import (
     ACTIVE_TRIP,
@@ -427,13 +427,26 @@ def available_market_shipments(user):
     )
 
 
-def search_market(user, origin="", destination=""):
+def search_market(user, origin="", destination="", *, origin_province="", destination_province=""):
     if user.role != "driver":
         raise PermissionDenied("بازار بار برای رانندگان است.")
     qs = available_market_shipments(user)
-    for field, query in (("origin", origin), ("destination", destination)):
+    city_filters = []
+    for field, query, selected_province in (
+        ("origin", origin, origin_province), ("destination", destination, destination_province)
+    ):
         query = query.strip()
         if not query:
+            continue
+        if selected_province:
+            name = city_key(query)
+            province_key = city_key(selected_province)
+            if (name, province_key) not in CITY_PAIRS:
+                return []
+            unambiguous = sum(city_name == name for city_name, _ in CITY_PAIRS) == 1
+            province_field = f"{field}_province"
+            qs = qs.filter(**{f"{province_field}__in": [selected_province, ""] if unambiguous else [selected_province]})
+            city_filters.append((field, name, province_key))
             continue
         province = query.removeprefix("استان ").strip()
         cities = PROVINCE_CITIES.get(province)
@@ -450,7 +463,19 @@ def search_market(user, origin="", destination=""):
             )
         else:
             qs = qs.filter(**{f"{field}__icontains": query})
-    return qs.order_by("-created_at")[:30]
+    qs = qs.order_by("-created_at")
+    if not city_filters:
+        return qs[:30]
+    matches = []
+    for shipment in qs.iterator():
+        if all(
+            route_city_key(getattr(shipment, field), province_key) == name
+            for field, name, province_key in city_filters
+        ):
+            matches.append(shipment)
+            if len(matches) == 30:
+                break
+    return matches
 
 
 def nearby_market(user, lat, lng, dest_province="", band=50):
@@ -466,7 +491,7 @@ def nearby_market(user, lat, lng, dest_province="", band=50):
         raise ValidationError("مختصات معتبر نیست.")
     if band not in (50, 100, 200, 500):
         band = 50
-    province = lookup(dest_province)
+    province = lookup(dest_province) if dest_province not in PROVINCE_CITIES else None
     province_name = province["province"] if province else dest_province
     rows = []
     city_only = not driver_market_enabled(user)
@@ -689,13 +714,13 @@ def driver_summary(user):
     }
 
 
-def places_payload(query=""):
+def places_payload(query="", *, driver_catalog=False):
     query = (query or "").strip()
-    cities = CITIES
+    cities = DRIVER_CITIES if driver_catalog else CITIES
     if query:
         cities = [
             city
-            for city in CITIES
+            for city in cities
             if city_key(query) in city_key(city["name"]) or city_key(query) in city_key(city["province"])
         ]
     return {"provinces": sorted(PROVINCE_CITIES), "cities": cities}

@@ -73,6 +73,21 @@ for city in CITIES:
     CITY_INDEX.setdefault(city_key(city["name"]), city)
     CITY_PAIRS.setdefault((city_key(city["name"]), city_key(city["province"])), city)
 
+# Match the Old Project driver's catalog spelling and keep the existing map coordinates.
+DRIVER_CITIES = [
+    {**CITY_PAIRS[(city_key(name), city_key(province))], "name": " ".join(name.replace("\u200c", "").split())}
+    for province, rows in reference_cities.items()
+    for name, _, _ in rows
+]
+
+
+def route_city_key(label, province_key):
+    key = city_key(label)
+    if (key, province_key) in CITY_PAIRS:
+        return key
+    # Some earlier shipments stored the field label together with the city name.
+    return city_key(re.sub(r"^شهر[\s\u200c]+", "", label.strip(), count=1))
+
 
 def haversine(lat1, lng1, lat2, lng2):
     p1, p2 = math.radians(lat1), math.radians(lat2)

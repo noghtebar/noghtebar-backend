@@ -16,6 +16,9 @@ from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied, Throttled, ValidationError
 
 from .realtime import enqueue, notify_one, notify_many
+from .input_validation import (
+    MOBILE_ERROR, SMS_CODE_LENGTH, digits_ok, mobile_ok, normalize_digits, normalize_phone,
+)
 from .models import (
     DeliveryPhoto,
     DeliveryProof,
@@ -66,24 +69,12 @@ def reveal_code(signed):
 
 def _codes_match(signed, provided):
     expected = reveal_code(signed)
-    return bool(expected) and secrets.compare_digest(expected, str(provided or "").strip())
+    code = normalize_digits(str(provided or ""))
+    return bool(expected) and digits_ok(code, SMS_CODE_LENGTH) and secrets.compare_digest(expected, code)
 
 
 def queue_sms(phone, body):
     SmsOutbox.objects.create(phone=phone, body=body[:500])
-
-
-def normalize_phone(phone):
-    phone = str(phone or "").strip()
-    phone = phone.translate(
-        str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
-    )
-    digits = "".join(ch for ch in phone if ch.isdigit())
-    if digits.startswith("989") and len(digits) == 12:
-        digits = "0" + digits[2:]
-    elif digits.startswith("9") and len(digits) == 10:
-        digits = "0" + digits
-    return digits
 
 
 def notify_matching_drivers(shipment):
@@ -535,8 +526,8 @@ def phone_login_limit(phone, now, *, admin):
 
 def normalize_login_phone(phone):
     phone = normalize_phone(phone)
-    if len(phone) != 11 or not phone.startswith("09") or not phone.isascii() or not phone.isdigit():
-        raise ValidationError("شماره موبایل معتبر نیست.")
+    if not mobile_ok(phone):
+        raise ValidationError(MOBILE_ERROR)
     return phone
 
 
@@ -555,7 +546,7 @@ def check_public_phone_role(user, role):
         )
 
 
-def request_phone_code(phone, role=None, *, admin=False, recipients=None):
+def request_phone_code(phone, role=None, *, admin=False, recipients=None, web_otp_template=None):
     phone = normalize_login_phone(phone)
     user = User.objects.filter(phone=phone).only("role", "is_active").first()
     role = role or (user.role if user else None)
@@ -596,7 +587,8 @@ def request_phone_code(phone, role=None, *, admin=False, recipients=None):
     if not local and not demo:
         from .sms import send_pattern_sms
 
-        outcomes = [send_pattern_sms(recipient, code) for recipient in (recipients or (phone,))]
+        sms_options = {"template_id": web_otp_template} if web_otp_template else {}
+        outcomes = [send_pattern_sms(recipient, code, **sms_options) for recipient in (recipients or (phone,))]
         if not all(outcome.get("sent") for outcome in outcomes):
             records.objects.filter(pk=record.pk).update(expires_at=timezone.now())
             raise ValidationError("ارسال پیامک انجام نشد. کمی بعد دوباره تلاش کنید.")
@@ -612,9 +604,7 @@ def phone_code_hash(role, code, *, admin):
 
 def verify_phone_code(phone, code, role=None, *, allow_create=False, admin=False):
     phone = normalize_login_phone(phone)
-    code = str(code or "").strip().translate(
-        str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
-    )
+    code = normalize_digits(str(code or ""))
     lock_minutes = None
     records = AdminPhoneLoginCode if admin else PhoneLoginCode
     with transaction.atomic():
@@ -631,7 +621,9 @@ def verify_phone_code(phone, code, role=None, *, allow_create=False, admin=False
         )
         if not record or record.expires_at <= now or record.attempts >= 5 or (admin and not record.delivered):
             raise PhoneCodeExpired()
-        if secrets.compare_digest(record.code_hash, phone_code_hash(role, code, admin=admin)):
+        if digits_ok(code, SMS_CODE_LENGTH) and secrets.compare_digest(
+            record.code_hash, phone_code_hash(role, code, admin=admin),
+        ):
             if user is None and allow_create and role in PUBLIC_PHONE_ROLES:
                 user, created = User.objects.get_or_create(
                     phone=phone,

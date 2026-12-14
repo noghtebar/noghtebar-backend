@@ -6,6 +6,7 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction, connection
 from django.db.models import Q, Sum, Count, Max
 from django.http import FileResponse, HttpResponse
+from django.http.request import split_domain_port
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -130,7 +131,7 @@ class LoginView(APIView):
             )
         if user.role in PUBLIC_PHONE_ROLES:
             raise PermissionDenied("برای ورود به این پنل از کد پیامکی استفاده کنید.")
-        from .driver_flow import normalize_phone
+        from .input_validation import normalize_phone
 
         if normalize_phone(request.data.get("phone")) != user.phone:
             raise ValidationError("شماره موبایل ثبت‌شدهٔ حساب را وارد کنید.")
@@ -1360,7 +1361,10 @@ class NotificationViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return Notification.objects.none()
-        return Notification.objects.filter(user=self.request.user).order_by("-created_at", "-pk")
+        notices = Notification.objects.filter(user=self.request.user)
+        if self.action == "list" and self.request.query_params.get("unread") == "1":
+            notices = notices.filter(read=False)
+        return notices.order_by("-created_at", "-pk")
 
     @extend_schema(responses=inline_serializer("NotificationSummary", fields={"unread": serializers.IntegerField(), "latest_unread_id": serializers.IntegerField(allow_null=True)}))
     @action(detail=False, methods=["get"])
@@ -1483,8 +1487,14 @@ class OtpRequestView(APIView):
 
     @extend_schema(request=OpenApiTypes.OBJECT, responses=PhoneCodeResponse, auth=[])
     def post(self, request):
+        template_id = None
+        if request.is_secure() and settings.SMS_WEB_OTP_TEMPLATES:
+            host, _ = split_domain_port(request.get_host())
+            template_id = settings.SMS_WEB_OTP_TEMPLATES.get(host)
         code, expires_in = request_phone_code(
-            request.data.get("phone"), phone_role(request, self.default_role)
+            request.data.get("phone"),
+            phone_role(request, self.default_role),
+            web_otp_template=template_id,
         ) or (None, PHONE_CODE_LIFETIME)
         payload = {
             "detail": "کد تأیید برای شماره مجاز صادر می‌شود.",

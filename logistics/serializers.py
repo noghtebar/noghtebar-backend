@@ -1,4 +1,4 @@
-import re
+from collections.abc import Mapping
 
 from django.db import transaction
 from django.utils import timezone
@@ -6,20 +6,34 @@ from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
 from drf_spectacular.types import OpenApiTypes
 from .models import *
-from .services import dossier_locked, driver_market_enabled, national_id_ok, owner_block_message
+from .input_validation import (
+    LICENSE_NUMBER_ERROR,
+    NATIONAL_ID_ERROR,
+    POSTAL_CODE_ERROR,
+    digits_ok,
+    national_id_ok,
+    normalize_digits,
+    postal_code_ok,
+)
+from .services import dossier_locked, driver_market_enabled, owner_block_message
 from .places import TEHRAN_ZONES, haversine, lookup
 from .vehicle_matching import TRACTOR_KINDS, TRAILER_LABELS, TRAILER_VARIANTS
 
 
-def clean_national_id(value):
-    if not value:
-        return ""
-    if not national_id_ok(value):
-        raise serializers.ValidationError("کد ملی ۱۰ رقمی معتبر وارد کنید.")
-    return value
+class LocalizedInputSerializer(serializers.ModelSerializer):
+    digit_fields = ()
+
+    def to_internal_value(self, data):
+        if isinstance(data, Mapping):
+            data = data.copy()
+            for name in self.digit_fields:
+                if isinstance(data.get(name), str):
+                    data[name] = normalize_digits(data[name])
+        return super().to_internal_value(data)
 
 
-class UserSerializer(serializers.ModelSerializer):
+class UserSerializer(LocalizedInputSerializer):
+    digit_fields = ("phone", "national_id", "postal_code")
     name = serializers.CharField(source="get_full_name", read_only=True)
     vehicle = serializers.SerializerMethodField()
     driver_market_enabled = serializers.SerializerMethodField()
@@ -100,7 +114,10 @@ class UserSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "username", "role", "verified", "capabilities"]
 
     def validate_national_id(self, value):
-        value = clean_national_id(value)
+        if value == getattr(self.instance, "national_id", None):
+            return value
+        if value and not national_id_ok(value):
+            raise serializers.ValidationError(NATIONAL_ID_ERROR)
         if (
             value
             and User.objects.exclude(pk=getattr(self.instance, "pk", None))
@@ -111,12 +128,22 @@ class UserSerializer(serializers.ModelSerializer):
         return value
 
     def validate_postal_code(self, value):
-        if value and (len(value) != 10 or not value.isdigit()):
-            raise serializers.ValidationError("کد پستی ۱۰ رقمی وارد کنید.")
+        if value and value != getattr(self.instance, "postal_code", None) and not postal_code_ok(value):
+            raise serializers.ValidationError(POSTAL_CODE_ERROR)
         return value
 
 
-class VehicleSerializer(serializers.ModelSerializer):
+class VehicleSerializer(LocalizedInputSerializer):
+    digit_fields = ("license_number", "smart_card_number", "plate")
+
+    def validate_license_number(self, value):
+        # Older vehicle-only records can have a document reference instead of a driver licence.
+        if value != getattr(self.instance, "license_number", None) and (
+            self.initial_data.get("tractor_type") or getattr(self.instance, "tractor_type", "")
+        ) and not digits_ok(value, 10):
+            raise serializers.ValidationError(LICENSE_NUMBER_ERROR)
+        return value
+
     def validate(self, data):
         if not self.partial:
             labels = {
@@ -241,7 +268,8 @@ class LocationSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_at"]
 
 
-class ShipmentSerializer(serializers.ModelSerializer):
+class ShipmentSerializer(LocalizedInputSerializer):
+    digit_fields = ("recipient_phone", "recipient_national_id", "recipient_postal_code")
     market_preview_fields = (
         "id", "code", "title", "status", "origin", "destination", "vehicle_type",
         "tractor_type", "trailer_type", "trailer_variants",
@@ -402,11 +430,6 @@ class ShipmentSerializer(serializers.ModelSerializer):
     def validate_unloading_method(self, value):
         return self._handling(value, "روش تخلیه")
 
-    def validate_recipient_postal_code(self, value):
-        if value and not re.fullmatch(r"[0-9]{10}", value):
-            raise serializers.ValidationError("کد پستی ۱۰ رقمی وارد کنید.")
-        return value
-
     def validate_pickup_window(self, value):
         allowed = {"08-12", "12-16", "16-20", "20-24"}
         parts = [part for part in value.split(",") if part]
@@ -437,19 +460,42 @@ class ShipmentSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({field: "ابعاد بار باید حداکثر ۲۰ متر باشد."})
 
         self_recipient = data.pop("recipient_is_self", None)
+        if not self_recipient and (self.instance is None or not self.partial):
+            missing = {
+                field: "این فیلد الزامی است."
+                for field in ("recipient_name", "recipient_phone")
+                if not data.get(field)
+            }
+            if missing:
+                raise serializers.ValidationError(missing)
         if self_recipient:
             owner = self.context["request"].user
+            recipient_name = owner.get_full_name() or owner.phone
+            max_length = self.fields["recipient_name"].max_length
+            if len(recipient_name) > max_length:
+                raise serializers.ValidationError({
+                    "recipient_name": (
+                        f"نام ثبت‌شده در حساب شما بیش از {max_length} کاراکتر است. "
+                        "برای اصلاح نام حساب با پشتیبانی تماس بگیرید."
+                    ),
+                })
             data.update(
-                recipient_name=owner.get_full_name() or owner.phone,
+                recipient_name=recipient_name,
                 recipient_phone=owner.phone,
                 recipient_national_id=owner.national_id or "",
                 recipient_postal_code=owner.postal_code or "",
             )
+        else:
+            for field, validator, message in (
+                ("recipient_national_id", national_id_ok, NATIONAL_ID_ERROR),
+                ("recipient_postal_code", postal_code_ok, POSTAL_CODE_ERROR),
+            ):
+                entered = data.get(field)
+                if entered and entered != getattr(self.instance, field, None) and not validator(entered):
+                    raise serializers.ValidationError({field: message})
         if not tractor:
             if data.get("trailer_variants"):
                 raise serializers.ValidationError({"tractor_type": "نوع کشنده را انتخاب کنید."})
-            if "recipient_national_id" in data:
-                data["recipient_national_id"] = clean_national_id(data["recipient_national_id"])
             return data
 
         variants = value("trailer_variants") or []
@@ -464,15 +510,6 @@ class ShipmentSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"cargo_note": "برای سایر، توضیح ۲ تا ۱۵۰ نویسه‌ای وارد کنید."})
         if data.get("weight", 0) > 40:
             raise serializers.ValidationError({"weight": "وزن بار حداکثر ۴۰ تن است."})
-        national_id = value("recipient_national_id")
-        if national_id and not re.fullmatch(r"[0-9]{10}", national_id):
-            raise serializers.ValidationError({"recipient_national_id": "کد ملی گیرنده باید ۱۰ رقم باشد."})
-        postal_code = value("recipient_postal_code")
-        if self_recipient is False and postal_code and (
-            re.search(r"[02]", postal_code[:5]) or postal_code[4] == "5"
-            or len(set(postal_code[:4])) == 1
-        ):
-            raise serializers.ValidationError({"recipient_postal_code": "کد پستی گیرنده معتبر نیست."})
         if len((value("recipient_name") or "").strip()) < 2:
             raise serializers.ValidationError({"recipient_name": "نام گیرنده را کامل وارد کنید."})
         for side, label in (("origin", "مبدأ"), ("destination", "مقصد")):
@@ -498,6 +535,10 @@ class ShipmentSerializer(serializers.ModelSerializer):
     class Meta:
         model = Shipment
         fields = "__all__"
+        extra_kwargs = {
+            "recipient_name": {"required": False},
+            "recipient_phone": {"required": False},
+        }
         read_only_fields = [
             "id",
             "code",
@@ -612,7 +653,8 @@ class NotificationSerializer(serializers.ModelSerializer):
         ]
 
 
-class ContactSerializer(serializers.ModelSerializer):
+class ContactSerializer(LocalizedInputSerializer):
+    digit_fields = ("phone",)
     class Meta:
         model = ContactRequest
         fields = ["name", "phone", "message"]

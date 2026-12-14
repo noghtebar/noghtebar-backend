@@ -1,8 +1,11 @@
+import json
 import os
 import re
 from pathlib import Path
 from dotenv import load_dotenv
 from django.core.exceptions import ImproperlyConfigured
+
+from logistics.input_validation import mobile_ok
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
@@ -203,7 +206,7 @@ if DJANGO_ADMIN_SHARED_SMS_USERNAME or DJANGO_ADMIN_SHARED_SMS_RECIPIENTS:
         not DJANGO_ADMIN_SHARED_SMS_USERNAME
         or len(DJANGO_ADMIN_SHARED_SMS_RECIPIENTS) != 2
         or len(set(DJANGO_ADMIN_SHARED_SMS_RECIPIENTS)) != 2
-        or not all(re.fullmatch(r"09[0-9]{9}", number) for number in DJANGO_ADMIN_SHARED_SMS_RECIPIENTS)
+        or not all(mobile_ok(number) for number in DJANGO_ADMIN_SHARED_SMS_RECIPIENTS)
     ):
         raise ImproperlyConfigured("Shared admin SMS requires a username and two distinct mobile numbers.")
 LOCAL_LOGIN_CODES = os.getenv("LOCAL_LOGIN_CODES", "1") == "1"
@@ -214,6 +217,15 @@ SMS_USERNAME = os.getenv("SMS_USERNAME", "")
 SMS_PASSWORD = os.getenv("SMS_PASSWORD", "")
 # 577506 is the live metaTest pattern. Replace when Alamut's pattern is active.
 SMS_BODY_ID = os.getenv("SMS_BODY_ID", "577506")
+try:
+    SMS_WEB_OTP_TEMPLATES = json.loads(os.getenv("SMS_WEB_OTP_TEMPLATES", "{}"))
+except ValueError as exc:
+    raise ImproperlyConfigured("SMS_WEB_OTP_TEMPLATES must be a JSON object.") from exc
+if not isinstance(SMS_WEB_OTP_TEMPLATES, dict) or any(
+    not re.fullmatch(r"[a-z0-9.-]+", host) or type(template_id) is not int or template_id <= 0
+    for host, template_id in SMS_WEB_OTP_TEMPLATES.items()
+):
+    raise ImproperlyConfigured("SMS_WEB_OTP_TEMPLATES must map domains to positive template IDs.")
 EMAIL_BACKEND = "logistics.mailbackend.OutboxBackend"
 EMAIL_FILE_PATH = BASE_DIR.parent / "runtime" / "mail"
 PASSWORD_RESET_TIMEOUT = 1800

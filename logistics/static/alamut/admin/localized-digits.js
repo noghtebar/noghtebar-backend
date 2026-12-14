@@ -11,6 +11,14 @@
         String(digit.charCodeAt(0) - (digit >= "۰" ? 0x06f0 : 0x0660)));
     const toPersian = (value) => toAscii(value).replace(/[0-9]/g, (digit) => digits[Number(digit)]);
     const toNumber = (value) => toAscii(value).replace(/٫/g, ".");
+    const amountNames = ["price", "operator_price", "amount", "cargo_value", "recorded_cargo_value", "penalty_amount"];
+    const toAmount = (value) => toNumber(value).replace(/[,٬\s]/g, "");
+    const groupAmount = (value) => {
+        const raw = toAmount(value);
+        const match = raw.match(/^(-?)(\d+)(\.\d*)?$/);
+        if (!match) return raw;
+        return match[1] + match[2].replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (match[3] || "");
+    };
     const moment = window.AlamutJalali?.default;
     const tehranClock = new Intl.DateTimeFormat("en-GB", {
         timeZone: "Asia/Tehran", year: "numeric", month: "numeric", day: "numeric",
@@ -40,22 +48,33 @@
 
 
     function localize(field) {
-        const value = toPersian(field.value);
+        const grouped = field.dataset.localizedDigits === "amount";
+        const previous = field.value;
+        const value = grouped ? groupAmount(previous) : toPersian(previous);
         if (value !== field.value) {
             const { selectionStart, selectionEnd, selectionDirection } = field;
             field.value = value;
             if (selectionStart !== null && selectionEnd !== null) {
-                field.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+                const caret = (position) => {
+                    if (!grouped) return position;
+                    let left = toAmount(previous.slice(0, position)).length;
+                    let next = 0;
+                    while (left > 0 && next < value.length) {
+                        if (value[next++] !== ",") left--;
+                    }
+                    return next;
+                };
+                field.setSelectionRange(caret(selectionStart), caret(selectionEnd), selectionDirection);
             }
         }
-        if (field.dataset.localizedDigits === "number") {
+        if (grouped || field.dataset.localizedDigits === "number") {
             const number = document.createElement("input");
             number.type = "number";
             for (const attr of ["min", "max", "step"]) {
                 const constraint = field.getAttribute(attr);
                 if (constraint !== null) number.setAttribute(attr, constraint);
             }
-            const raw = toNumber(value);
+            const raw = grouped ? toAmount(value) : toNumber(value);
             number.value = raw;
             field.setCustomValidity(raw && !number.value ? "عدد معتبر وارد کنید." : number.validationMessage);
         }
@@ -64,19 +83,31 @@
     function initialize(field) {
         if (field.dataset.localizedDigits) return;
         const numeric = field.type === "number";
-        field.dataset.localizedDigits = numeric || field.inputMode === "decimal" ? "number" : "text";
+        const grouped = numeric && amountNames.some((name) =>
+            field.name === name || field.name.endsWith("-" + name));
+        field.dataset.localizedDigits = grouped ? "amount" : numeric || field.inputMode === "decimal" ? "number" : "text";
+        if (grouped) field.dir = "ltr";
         if (numeric) {
             field.type = "text";
             const step = field.getAttribute("step") ?? "1";
             field.inputMode = Number(step) % 1 === 0 ? "numeric" : "decimal";
         }
         if (field.placeholder) field.placeholder = toPersian(field.placeholder);
-        if (field.defaultValue) field.defaultValue = toPersian(field.defaultValue);
+        if (field.defaultValue) field.defaultValue = grouped ? groupAmount(field.defaultValue) : toPersian(field.defaultValue);
         localize(field);
     }
 
     document.querySelectorAll("input[placeholder]").forEach((input) => {
         input.placeholder = toPersian(input.placeholder);
+    });
+    const amountDisplays = amountNames.flatMap((name) => [
+        "td.field-" + name,
+        ".form-row.field-" + name + " .readonly",
+    ]).join(",");
+    document.querySelectorAll(amountDisplays).forEach((element) => {
+        if (element.childElementCount) return;
+        const value = element.textContent.trim();
+        if (/^-?\d+(?:\.\d+)?$/.test(toAmount(value))) element.textContent = groupAmount(value);
     });
     document.querySelectorAll(fieldSelector).forEach(initialize);
     document.addEventListener("focusin", ({ target }) => {
@@ -90,7 +121,8 @@
             if (!field.dataset.localizedDigits || !field.name || field.matches(":disabled")) continue;
             const values = formData.getAll(field.name);
             if (values.length !== 1 || typeof values[0] !== "string") continue;
-            const value = (field.dataset.localizedDigits === "number" ? toNumber : toAscii)(values[0]);
+            const mode = field.dataset.localizedDigits;
+            const value = (mode === "amount" ? toAmount : mode === "number" ? toNumber : toAscii)(values[0]);
             if (value !== values[0]) formData.set(field.name, value);
         }
     }, true);

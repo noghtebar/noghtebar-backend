@@ -17,6 +17,8 @@ from drf_spectacular.utils import extend_schema
 from drf_spectacular.types import OpenApiTypes
 from .realtime import notify_document_rejection, notify_one
 from .models import *
+from .input_validation import LICENSE_NUMBER_ERROR, NATIONAL_ID_ERROR, digits_ok, national_id_ok
+from .serializers import LocalizedInputSerializer
 from .services import DOSSIER_LOCKED_MESSAGE, audit, dossier_locked, mark_dossier_seen, notify
 from .permissions import RolePermission
 
@@ -97,13 +99,14 @@ def validate_identity_image(file):
     raise ValidationError("تصویر معتبر JPG، PNG یا WEBP انتخاب کنید.")
 
 
-class ProfileSerializer(serializers.ModelSerializer):
+class ProfileSerializer(LocalizedInputSerializer):
+    digit_fields = ("national_id", "license_number", "emergency_phone")
     first_name = serializers.CharField(write_only=True, max_length=150, required=False)
     last_name = serializers.CharField(write_only=True, max_length=150, required=False)
 
     def validate_license_number(self, value):
-        if len(value) != 10 or not value.isascii() or not value.isdigit():
-            raise serializers.ValidationError("شماره گواهینامه باید ۱۰ رقم باشد.")
+        if not digits_ok(value, 10):
+            raise serializers.ValidationError(LICENSE_NUMBER_ERROR)
         return value
 
     def update(self, instance, validated_data):
@@ -131,18 +134,8 @@ class ProfileSerializer(serializers.ModelSerializer):
         ]
 
     def validate_national_id(self, value):
-        if not value:
-            return value
-        if (
-            len(value) != 10
-            or not value.isascii()
-            or not value.isdigit()
-            or len(set(value)) == 1
-        ):
-            raise serializers.ValidationError("کد ملی ۱۰ رقمی معتبر وارد کنید.")
-        total = sum(int(value[i]) * (10 - i) for i in range(9)) % 11
-        if int(value[9]) != (total if total < 2 else 11 - total):
-            raise serializers.ValidationError("کد ملی معتبر نیست.")
+        if value and value != getattr(self.instance, "national_id", None) and not national_id_ok(value):
+            raise serializers.ValidationError(NATIONAL_ID_ERROR)
         return value
 
     def validate_birth_date(self, value):
@@ -529,7 +522,8 @@ class ActivitySerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_at"]
 
 
-class LeadSerializer(serializers.ModelSerializer):
+class LeadSerializer(LocalizedInputSerializer):
+    digit_fields = ("phone",)
     activities = ActivitySerializer(many=True, read_only=True)
     assigned_name = serializers.CharField(
         source="assigned_to.get_full_name", read_only=True, default=""
@@ -635,7 +629,8 @@ class FollowUpViewSet(viewsets.ModelViewSet):
         audit(self.request.user, "crm.followup", obj)
 
 
-class AddressSerializer(serializers.ModelSerializer):
+class AddressSerializer(LocalizedInputSerializer):
+    digit_fields = ("phone",)
     class Meta:
         model = SavedAddress
         exclude = ["user"]

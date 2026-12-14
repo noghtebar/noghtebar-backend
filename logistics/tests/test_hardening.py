@@ -111,7 +111,7 @@ class BoundaryTests(TestCase):
         self.assertEqual(incomplete.status_code, 400, incomplete.data)
         self.assertIn("tractor_type", incomplete.data)
         self.assertIn("trailer_type", incomplete.data)
-        data.update(tractor_type="single_truck", trailer_type="open")
+        data.update(tractor_type="single_truck", trailer_type="open", license_number="0123456789")
         saved = self.client.put("/api/vehicle/", data, format="json")
         self.assertEqual(saved.status_code, 200, saved.data)
         vehicle = self.client.get("/api/vehicle/").data

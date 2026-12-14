@@ -1,3 +1,4 @@
+import json
 import tempfile
 from datetime import timedelta
 from io import BytesIO
@@ -45,6 +46,57 @@ class DriverFlowTests(TestCase):
         self.assertEqual(shipment.trailer_variants, [])
         self.assertEqual((shipment.origin_province, shipment.destination_province), ("", ""))
         self.assertEqual((shipment.origin_city_id, shipment.destination_city_id), (None, None))
+
+    def test_owner_can_register_a_shipment_for_their_own_account(self):
+        owner = self.users["owner"]
+        payload = self.payload(
+            tractor_type="trailer",
+            trailer_variants=["flatbed"],
+            origin_province="تهران",
+            origin_zone="غرب و شمال غرب",
+            origin_lat=35.71,
+            origin_lng=51.33,
+            destination_province="خراسان رضوی",
+        )
+        payload.pop("recipient_name")
+        payload.pop("recipient_phone")
+
+        other = self.post("shipments/", {**payload, "recipient_is_self": False})
+        self.assertEqual(other.status_code, 400, other.data)
+        self.assertIn("recipient_name", other.data)
+        self.assertIn("recipient_phone", other.data)
+
+        own = self.post("shipments/", {**payload, "recipient_is_self": True})
+        self.assertEqual(own.status_code, 201, own.data)
+        shipment = Shipment.objects.get(pk=own.data["id"])
+        self.assertEqual(shipment.recipient_name, owner.get_full_name() or owner.phone)
+        self.assertEqual(shipment.recipient_phone, owner.phone)
+        self.assertEqual(shipment.recipient_national_id, owner.national_id)
+        self.assertEqual(shipment.recipient_postal_code, owner.postal_code)
+
+    def test_self_recipient_name_must_fit_the_shipment_field(self):
+        owner = self.users["owner"]
+        payload = self.payload(recipient_is_self=True)
+        payload.pop("recipient_name")
+        payload.pop("recipient_phone")
+        max_length = Shipment._meta.get_field("recipient_name").max_length
+
+        owner.first_name = "ا" * max_length
+        owner.last_name = ""
+        owner.save(update_fields=["first_name", "last_name"])
+        accepted = self.post("shipments/", payload)
+        self.assertEqual(accepted.status_code, 201, accepted.data)
+        self.assertEqual(
+            Shipment.objects.get(pk=accepted.data["id"]).recipient_name, owner.first_name
+        )
+
+        owner.first_name += "ا"
+        owner.save(update_fields=["first_name"])
+        shipment_count = Shipment.objects.count()
+        rejected = self.post("shipments/", payload)
+        self.assertEqual(rejected.status_code, 400, rejected.data)
+        self.assertIn(f"بیش از {max_length} کاراکتر", rejected.data["recipient_name"][0])
+        self.assertEqual(Shipment.objects.count(), shipment_count)
 
     def test_accept_decline_and_one_active_trip(self):
         first = self.shipment(status="approved", vehicle_type="trailer")
@@ -139,7 +191,7 @@ class DriverFlowTests(TestCase):
         self.assertEqual(approved.status_code, 200, approved.data)
         mismatches = [
             offer(tractor_type="tandem_truck"), offer(trailer_variants=["covered"]),
-            offer(length_m="6.21"), offer(width_m="2.51"), offer(weight="24.01"),
+            offer(length_m="6.21"), offer(width_m="2.51"), offer(weight="10.01"),
         ]
         for shipment in mismatches:
             notify_matching_drivers(shipment)
@@ -163,6 +215,63 @@ class DriverFlowTests(TestCase):
         accepted = self.post(f"shipments/{shipment_id}/accept/", {})
         self.assertEqual(accepted.status_code, 200, accepted.data)
 
+    def test_market_filters_legacy_vehicle_specs_and_explicit_trailer_types(self):
+        driver = self.users["driver"]
+        Vehicle.objects.filter(driver=driver).update(
+            kind="truck",
+            tractor_type="single_truck",
+            trailer_type="covered",
+            specs=json.dumps({"length": "۵٫۸-۶٫۲", "roomHeight": "2.8-3"}),
+        )
+        driver.refresh_from_db()
+        matching = self.shipment(
+            status="approved", vehicle_type="truck", tractor_type="single_truck",
+            trailer_variants=["covered"], length_m="6.20", height_m="3.00",
+        )
+        legacy = self.shipment(status="approved", vehicle_type="truck", trailer_type="مسقف")
+        mismatches = [
+            self.shipment(
+                status="approved", vehicle_type="truck", tractor_type="single_truck",
+                trailer_variants=["covered"], height_m="3.01",
+            ),
+            self.shipment(
+                status="approved", vehicle_type="truck", tractor_type="single_truck",
+                trailer_variants=["covered"], length_m="6.21",
+            ),
+            self.shipment(status="approved", vehicle_type="truck", trailer_type="مدل ناشناخته"),
+            self.shipment(
+                status="approved", vehicle_type="truck", tractor_type="single_truck",
+                trailer_variants=["covered"], weight="10.01",
+            ),
+        ]
+        self.as_role("driver")
+        response = self.client.get("/api/shipments/?tab=offered")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual({row["id"] for row in response.data["results"]}, {matching.pk, legacy.pk})
+        for shipment in mismatches:
+            with self.subTest(shipment=shipment.pk):
+                self.assertEqual(self.client.get(f"/api/shipments/{shipment.pk}/").status_code, 404)
+
+    def test_market_uses_a_khavar_drivers_registered_weight_band(self):
+        driver = self.users["driver"]
+        Vehicle.objects.filter(driver=driver).update(
+            kind="truck", tractor_type="khavar", trailer_type="covered", capacity=8,
+            specs={"weight": "۳-۵"},
+        )
+        driver.refresh_from_db()
+        self.shipment(
+            status="approved", vehicle_type="truck", tractor_type="khavar",
+            trailer_variants=["covered"], weight="5.01",
+        )
+        matching = self.shipment(
+            status="approved", vehicle_type="truck", tractor_type="khavar",
+            trailer_variants=["covered"], weight="5.00",
+        )
+
+        self.as_role("driver")
+        response = self.client.get("/api/shipments/?tab=offered")
+        self.assertEqual([row["id"] for row in response.data["results"]], [matching.pk])
+
     def test_owner_registration_validates_legacy_limits_and_recipient(self):
         payload = self.payload(
             tractor_type="trailer", trailer_variants=["flatbed", "edged"],
@@ -170,12 +279,13 @@ class DriverFlowTests(TestCase):
             origin_province="تهران", origin_zone="غرب و شمال غرب",
             origin_lat=35.71, origin_lng=51.33, destination_province="خراسان رضوی",
             length_m="20.00", recipient_is_self=False,
-            recipient_national_id="1234567890", recipient_postal_code="1347698214",
+            recipient_national_id="۱۲۳۴۵۶۷۸۹۱", recipient_postal_code="۱۳۴۷۶۹۸۲۱۴",
         )
         for field, invalid in (
             ("length_m", "20.01"), ("width_m", 0), ("height_m", -1),
             ("origin_zone", "نامعتبر"), ("origin_lat", 30.1),
             ("trailer_variants", ["covered"]), ("recipient_postal_code", "1234567890"),
+            ("recipient_national_id", "1234567890"),
         ):
             with self.subTest(field=field):
                 response = self.post("shipments/", {**payload, field: invalid})
@@ -184,7 +294,8 @@ class DriverFlowTests(TestCase):
         created = self.post("shipments/", payload)
         self.assertEqual(created.status_code, 201, created.data)
         self.assertEqual(created.data["trailer_variants"], ["flatbed", "edged"])
-        self.assertEqual(created.data["recipient_national_id"], "1234567890")
+        self.assertEqual(created.data["recipient_national_id"], "1234567891")
+        self.assertEqual(created.data["recipient_postal_code"], "1347698214")
         self.assertIsNone(created.data["package_count"])
         self.assertEqual(created.data["packaging"], "")
         own = self.post("shipments/", {**payload, "recipient_is_self": True})

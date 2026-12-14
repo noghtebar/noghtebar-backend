@@ -5,6 +5,7 @@ from django.db import models
 from django.contrib.auth.models import AbstractUser
 from django.core.validators import MinValueValidator, RegexValidator, MaxValueValidator
 from django.utils.crypto import salted_hmac
+from .input_validation import MOBILE_PATTERN, SMART_CARD_PATTERN
 
 
 def default_capabilities():
@@ -37,7 +38,7 @@ class User(AbstractUser):
     phone = models.CharField(
         max_length=11,
         unique=True,
-        validators=[RegexValidator(r"^09\d{9}$", "شماره همراه معتبر وارد کنید.")],
+        validators=[RegexValidator(MOBILE_PATTERN, "شماره همراه معتبر وارد کنید.")],
         verbose_name="شمارهٔ همراه",
     )
     company = models.CharField(max_length=120, blank=True, verbose_name="شرکت")
@@ -119,7 +120,7 @@ class Vehicle(models.Model):
         max_length=7,
         blank=True,
         default="",
-        validators=[RegexValidator(r"^$|^\d{7}$", "شماره هوشمند باید ۷ رقم باشد.")],
+        validators=[RegexValidator(SMART_CARD_PATTERN, "شماره هوشمند باید ۷ رقم باشد.")],
         verbose_name="شماره هوشمند",
     )
     specs = models.JSONField(default=dict, blank=True, verbose_name="مشخصات اتاق")
@@ -202,7 +203,7 @@ class Shipment(models.Model):
     recipient_name = models.CharField(max_length=100, verbose_name="نام گیرنده")
     recipient_phone = models.CharField(
         max_length=11,
-        validators=[RegexValidator(r"^09\d{9}$")],
+        validators=[RegexValidator(MOBILE_PATTERN)],
         verbose_name="شمارهٔ گیرنده",
     )
     weight = models.DecimalField(
@@ -896,7 +897,7 @@ class ContactRequest(models.Model):
     name = models.CharField(max_length=100, verbose_name="نام")
     phone = models.CharField(
         max_length=11,
-        validators=[RegexValidator(r"^09\d{9}$")],
+        validators=[RegexValidator(MOBILE_PATTERN)],
         verbose_name="شمارهٔ همراه",
     )
     message = models.TextField(max_length=2000, verbose_name="پیام")
@@ -1031,7 +1032,7 @@ class DriverProfile(models.Model):
     emergency_phone = models.CharField(
         max_length=11,
         blank=True,
-        validators=[RegexValidator(r"^09\d{9}$")],
+        validators=[RegexValidator(MOBILE_PATTERN)],
         verbose_name="شمارهٔ تماس اضطراری",
     )
     address = models.TextField(max_length=1000, blank=True, verbose_name="نشانی")
@@ -1133,7 +1134,7 @@ class Lead(models.Model):
     company = models.CharField(max_length=120, blank=True, verbose_name="شرکت")
     phone = models.CharField(
         max_length=11,
-        validators=[RegexValidator(r"^09\d{9}$")],
+        validators=[RegexValidator(MOBILE_PATTERN)],
         verbose_name="شمارهٔ همراه",
     )
     stage = models.CharField(
@@ -1330,7 +1331,7 @@ class SavedAddress(models.Model):
     recipient_name = models.CharField(max_length=100, verbose_name="نام گیرنده")
     phone = models.CharField(
         max_length=11,
-        validators=[RegexValidator(r"^09\d{9}$")],
+        validators=[RegexValidator(MOBILE_PATTERN)],
         verbose_name="شمارهٔ همراه",
     )
 

@@ -354,7 +354,7 @@ class OperationsTests(TestCase):
                 "tractor_type": "single_truck",
                 "trailer_type": "open",
                 "capacity": 10,
-                "license_number": "OTHER",
+                "license_number": "1234567890",
                 "available": True,
             },
             format="json",
@@ -400,7 +400,7 @@ class OperationsTests(TestCase):
                 "kind": "truck",
                 "plate": "TEST",
                 "capacity": 10,
-                "license_number": "TEST-LICENSE",
+                "license_number": "0123456789",
                 "available": False,
             },
             format="json",
@@ -529,7 +529,7 @@ class OperationsTests(TestCase):
                 "kind": "truck",
                 "plate": "TEST",
                 "capacity": 10,
-                "license_number": "TEST-LICENSE",
+                "license_number": "0123456789",
                 "tractor_type": "single_truck",
                 "trailer_type": "open",
                 "available": True,
@@ -585,7 +585,7 @@ class OperationsTests(TestCase):
         self.assertEqual(self.client.get("/api/onboarding/").status_code, 403)
 
     def test_invalid_national_id(self):
-        for value in ["123", "0000000000", "1234567890", "۱۲۳۴۵۶۷۸۹۱"]:
+        for value in ["123", "0000000000", "1234567890", "۱۲۳۴۵۶۷۸۹۰"]:
             self.assertEqual(self.put_profile(national_id=value).status_code, 400)
 
     def test_invalid_age_and_expired_dates(self):
@@ -661,7 +661,7 @@ class OperationsTests(TestCase):
                 "kind": "truck",
                 "plate": "NEW",
                 "capacity": 10,
-                "license_number": "TEST",
+                "license_number": "0123456789",
                 "available": True,
             },
             format="json",

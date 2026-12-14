@@ -18,6 +18,7 @@ from rest_framework.exceptions import ValidationError
 from drf_spectacular.utils import extend_schema
 from drf_spectacular.types import OpenApiTypes
 from .models import User, AccountSecurity
+from .input_validation import AUTHENTICATOR_CODE_LENGTH, digits_ok, normalize_digits
 from .services import audit
 
 
@@ -43,12 +44,8 @@ def decrypt(secret):
 
 
 def valid_counter(secret, code, last=-1):
-    if (
-        not isinstance(code, str)
-        or len(code) != 6
-        or not code.isascii()
-        or not code.isdigit()
-    ):
+    code = normalize_digits(code)
+    if not digits_ok(code, AUTHENTICATOR_CODE_LENGTH):
         return None
     counter = int(time.time()) // 30
     totp = pyotp.TOTP(secret)
@@ -92,7 +89,13 @@ def security_status(request):
 
 class MFARequest(serializers.Serializer):
     password = serializers.CharField(required=False)
-    code = serializers.RegexField(r"^\d{6}$", required=False)
+    code = serializers.CharField(required=False, max_length=AUTHENTICATOR_CODE_LENGTH)
+
+    def validate_code(self, value):
+        value = normalize_digits(value)
+        if not digits_ok(value, AUTHENTICATOR_CODE_LENGTH):
+            raise ValidationError("کد شش‌رقمی را کامل وارد کنید.")
+        return value
 
 
 @extend_schema(request=MFARequest, responses=OpenApiTypes.OBJECT)

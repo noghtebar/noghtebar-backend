@@ -100,8 +100,14 @@ def inspection_review_rows(report):
     return rows
 
 
-def can_review_inspection(report, shipment_status, operator_decided):
-    return shipment_status in INSPECTION_STATUSES.get(report.stage, ()) and (
+def inspection_status(shipment):
+    if shipment.status == "on_hold" and shipment.hold_resume:
+        return shipment.hold_resume
+    return shipment.status
+
+
+def can_review_inspection(report, shipment, operator_decided):
+    return inspection_status(shipment) in INSPECTION_STATUSES.get(report.stage, ()) and (
         report.decision == "pending" or not operator_decided
     )
 
@@ -178,7 +184,10 @@ def save_inspection_photo(user, shipment_id, uploaded, kind):
     uploaded = validate_upload(uploaded)
     if uploaded.size > 5 * 1024 * 1024:
         raise ValidationError("حجم عکس بازرسی بیشتر از ۵ مگابایت است.")
-    stage = "delivery" if shipment.status in ["near_destination", "delivered"] else "loading"
+    status = inspection_status(shipment)
+    stage = "delivery" if status in ("near_destination", "delivered") else "loading"
+    if status not in INSPECTION_STATUSES[stage]:
+        raise ValidationError("وضعیت بار با مرحله بازرسی مطابقت ندارد.")
     report = _open_inspection(shipment, user, stage)
     photo = InspectionPhoto.objects.create(inspection=report, kind=kind, file=uploaded)
     audit(user, "inspection.photo", photo, {"kind": kind})
@@ -188,12 +197,13 @@ def save_inspection_photo(user, shipment_id, uploaded, kind):
 @transaction.atomic
 def save_inspection_report(user, shipment_id, payload):
     shipment = _inspector_shipment(user, shipment_id)
+    status = inspection_status(shipment)
     stage = payload.get("stage") or (
-        "delivery" if shipment.status in ["near_destination", "delivered"] else "loading"
+        "delivery" if status in ("near_destination", "delivered") else "loading"
     )
     if stage not in ("loading", "delivery"):
         raise ValidationError("مرحله بازرسی معتبر نیست.")
-    if shipment.status not in INSPECTION_STATUSES[stage]:
+    if status not in INSPECTION_STATUSES[stage]:
         raise ValidationError("وضعیت بار با مرحله بازرسی مطابقت ندارد.")
     report = _open_inspection(shipment, user, stage)
     previous_rows = {
@@ -300,8 +310,10 @@ def decide_inspection(user, inspection_id, decision, note, item_reviews=None):
     shipment_id = Inspection.objects.values_list("shipment_id", flat=True).get(pk=inspection_id)
     shipment = Shipment.objects.select_for_update().get(pk=shipment_id)
     report = Inspection.objects.select_for_update().get(pk=inspection_id)
+    if inspection_status(shipment) not in INSPECTION_STATUSES.get(report.stage, ()):
+        raise ValidationError("وضعیت بار با مرحله بازرسی مطابقت ندارد.")
     if item_reviews is not None:
-        if not can_review_inspection(report, shipment.status, AuditLog.objects.filter(
+        if not can_review_inspection(report, shipment, AuditLog.objects.filter(
             action="inspection.decision", object_id=str(report.pk),
         ).exists()):
             raise ValidationError("این گزارش دیگر در مرحلهٔ بررسی اپراتور نیست.")

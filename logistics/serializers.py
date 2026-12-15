@@ -137,10 +137,17 @@ class VehicleSerializer(LocalizedInputSerializer):
     digit_fields = ("license_number", "smart_card_number", "plate")
 
     def validate_license_number(self, value):
-        # Older vehicle-only records can have a document reference instead of a driver licence.
-        if value != getattr(self.instance, "license_number", None) and (
-            self.initial_data.get("tractor_type") or getattr(self.instance, "tractor_type", "")
-        ) and not digits_ok(value, 10):
+        tractor = getattr(self.instance, "tractor_type", "")
+        trailer = getattr(self.instance, "trailer_type", "")
+        # Fully classified legacy vehicles can keep their existing document reference.
+        keeps_legacy_reference = (
+            tractor and trailer and value == getattr(self.instance, "license_number", None)
+        )
+        if (
+            (self.initial_data.get("tractor_type") or tractor)
+            and not keeps_legacy_reference
+            and not digits_ok(value, 10)
+        ):
             raise serializers.ValidationError(LICENSE_NUMBER_ERROR)
         return value
 

@@ -9,7 +9,8 @@ from django.contrib.auth import authenticate
 from django.contrib.auth.decorators import login_not_required
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Count, Min, Prefetch, Q
+from django.db.models import CharField, Count, Exists, Min, OuterRef, Prefetch, Q
+from django.db.models.functions import Cast
 from django.utils import timezone
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
@@ -28,6 +29,7 @@ from .input_validation import (
 )
 from .models import (
     AccountSecurity,
+    AuditLog,
     DriverProfile,
     Incident,
     Invoice,
@@ -39,6 +41,7 @@ from .models import (
     Ticket,
     User,
 )
+from .inspector_flow import can_assign_inspector, can_review_inspection, inspection_review_rows
 from .realtime import notify_one
 from .services import TRANSITIONS, audit
 
@@ -51,7 +54,7 @@ OPERATION_MODELS = {
     "ticket": (Ticket, None),
 }
 OPERATION_ACTIONS = {
-    "shipment": {"transition", "assign", "replace"},
+    "shipment": {"transition", "assign", "assign_inspector", "replace", "inspection_decision"},
     "incident": {"resolve"},
     "invoice": {"payment"},
     "lead": {"activity"},
@@ -74,6 +77,16 @@ def operation_url(model_name, pk):
 
 def operations_for(queryset, selected, limit=50):
     return queryset.filter(pk=selected.pk) if selected is not None else queryset[:limit]
+
+
+def inspection_reports(shipment):
+    audit_entries = AuditLog.objects.filter(object_id=Cast(OuterRef("pk"), CharField()))
+    return shipment.inspections.annotate(
+        submitted=Exists(audit_entries.filter(action="inspection.report", detail__finalize=True)),
+        operator_decided=Exists(audit_entries.filter(action="inspection.decision")),
+    ).filter(
+        Q(submitted=True) | ~Q(decision="pending"),
+    )
 
 
 class OperatorLoginForm(AdminAuthenticationForm):
@@ -374,6 +387,7 @@ class AlamutAdminSite(admin.AdminSite):
                 endpoints = {
                     "transition": f"/api/shipments/{identifier}/transition/",
                     "assign": f"/api/shipments/{identifier}/assign/",
+                    "assign_inspector": f"/api/shipments/{identifier}/assign-inspector/",
                     "replace": f"/api/shipments/{identifier}/replace/",
                     "payment": f"/api/invoices/{identifier}/payments/",
                     "reply": f"/api/tickets/{identifier}/reply/",
@@ -382,13 +396,32 @@ class AlamutAdminSite(admin.AdminSite):
                     "review": f"/api/drivers/{identifier}/review/",
                     "resolve": f"/api/incidents/{identifier}/resolve/",
                 }
-                if action not in endpoints:
-                    raise forms.ValidationError("عملیات معتبر انتخاب کنید.")
                 if selected and (selected.pk != identifier or action not in OPERATION_ACTIONS[section]):
                     raise forms.ValidationError("عملیات با رکورد انتخاب‌شده مطابقت ندارد.")
+                if action == "inspection_decision":
+                    report_id = forms.IntegerField(min_value=1).clean(payload.get("inspection"))
+                    report = inspection_reports(selected).filter(pk=report_id).first() if section == "shipment" else None
+                    if report is None or not can_review_inspection(report, selected.status, report.operator_decided):
+                        raise forms.ValidationError("گزارش بازرسی منتظر بررسی برای این محموله پیدا نشد.")
+                    if payload.get("review_mode") == "final" and not payload.get("decision"):
+                        raise forms.ValidationError("تصمیم نهایی گزارش بازرسی را انتخاب کنید.")
+                    endpoint = f"/api/inspections/{report_id}/decision/"
+                    payload = {
+                        "decision": "" if payload.get("review_mode") == "items" else payload.get("decision"),
+                        "note": payload.get("note"),
+                        "item_reviews": {
+                            key.removeprefix("item_review_"): value
+                            for key, value in payload.items()
+                            if key.startswith("item_review_") and value != payload.get("previous_" + key, "")
+                        },
+                    }
+                else:
+                    endpoint = endpoints.get(action)
+                    if endpoint is None:
+                        raise forms.ValidationError("عملیات معتبر انتخاب کنید.")
                 if action == "review":
                     payload = review_payload(request.POST)
-                result = call_api(request.user, endpoints[action], payload)
+                result = call_api(request.user, endpoint, payload)
                 if result.status_code < 400:
                     messages.success(request, "عملیات ثبت شد.")
                 else:
@@ -444,10 +477,11 @@ class AlamutAdminSite(admin.AdminSite):
             ))
             status_labels = dict(Shipment.Status.choices)
             for shipment in shipments:
+                shipment.can_assign_inspector = can_assign_inspector(shipment)
                 shipment.operation_statuses = [
                     (target, status_labels[target])
-                    for target, (source, roles) in TRANSITIONS.items()
-                    if source == shipment.status and "operator" in roles
+                    for target, (source_statuses, roles) in TRANSITIONS.items()
+                    if shipment.status in source_statuses and "operator" in roles
                 ]
                 if shipment.status in ("pending", "approved", "assigned"):
                     shipment.operation_statuses.append(("cancelled", status_labels["cancelled"]))
@@ -463,6 +497,12 @@ class AlamutAdminSite(admin.AdminSite):
             else [],
             "inspectors": User.objects.filter(role="inspector", is_active=True)
             if shipments
+            else [],
+            "inspection_reviews": [
+                (report, inspection_review_rows(report), can_review_inspection(report, selected.status, report.operator_decided))
+                for report in inspection_reports(selected).select_related("inspector").prefetch_related("photos")
+            ]
+            if section == "shipment"
             else [],
             "queue": DriverProfile.objects.select_related("user").filter(
                 status="submitted"

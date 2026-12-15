@@ -43,7 +43,22 @@
   <button>تخصیص</button>
 </form>
 {% endif %}
+{% if item.can_assign_inspector %}
+{% if inspectors %}
+<form method="post" class="ops-form">
+  {% csrf_token %}
+  <input type="hidden" name="record" value="{{ item.pk }}">
+  <input type="hidden" name="action" value="assign_inspector">
+  <label>متصدی <select name="inspector" required>
+    <option value="" disabled selected>انتخاب متصدی</option>
+    {% for inspector in inspectors %}<option value="{{ inspector.pk }}">{{ inspector }}</option>{% endfor %}
+  </select></label>
+  <button>تخصیص متصدی</button>
+</form>
+{% else %}<p>برای تخصیص، یک حساب فعال با نقش متصدی لازم است.</p>{% endif %}
+{% endif %}
 {% if selected %}
+{% include "admin/alamut_inspection_reports.html" %}
 {% if item.driver_id and item.status == 'assigned' or item.driver_id and item.status == 'loading' %}
 <form method="post" class="ops-form">
   {% csrf_token %}<input type="hidden" name="record" value="{{ item.pk }}"><input type="hidden" name="action" value="replace">
@@ -51,7 +66,7 @@
   <button>آزاد کردن تخصیص راننده</button>
 </form>
 {% endif %}
-{% include "admin/alamut_shipment_chat.html" %}{% else %}<p><a href="?section=shipment&amp;record={{ item.pk }}">گفت‌وگوی محموله</a></p>{% endif %}
+{% include "admin/alamut_shipment_chat.html" %}{% else %}<p><a href="?section=shipment&amp;record={{ item.pk }}">جزئیات محموله و گزارش بازرسی</a></p>{% endif %}
 </article>{% endfor %}</section>{% endif %}
 {% if 'finance' in caps and not selected or section == 'invoice' %}<section class="ops-section"><h2>{% if selected %}صورتحساب{% else %}۵۰ صورتحساب اخیر{% endif %}</h2><p><a href="{% url 'admin:logistics_invoice_changelist' %}">همهٔ صورتحساب‌ها</a></p>{% for item in invoices %}<article class="ops-row"><h3>{{ item.shipment.code }} — {{ item.amount|floatformat:"0g" }} تومان — {{ item.get_status_display }}</h3>{% if item.status != "paid" %}<form method="post" class="ops-form">{% csrf_token %}<input type="hidden" name="action" value="payment"><input type="hidden" name="record" value="{{ item.id }}"><label>مبلغ پرداخت انجام‌شده <input type="number" name="amount" min="1" required></label><label>مرجع پرداخت <input name="reference" minlength="5" maxlength="100" required></label><button>ثبت پرداخت حسابداری</button></form>{% endif %}</article>{% endfor %}</section>{% endif %}
 {% if 'crm' in caps and not selected or section == 'lead' %}<section class="ops-section"><h2>{% if selected %}مشتری بالقوه{% else %}۵۰ سرنخ اخیر{% endif %}</h2><p><a href="{% url 'admin:logistics_lead_changelist' %}">همهٔ مشتریان بالقوه</a></p>{% for item in leads %}<article class="ops-row"><h3>{{ item.name }} — {{ item.phone }}</h3><p>{{ item.get_stage_display }}</p><form method="post" class="ops-form">{% csrf_token %}<input type="hidden" name="action" value="activity"><input type="hidden" name="record" value="{{ item.id }}"><label>نوع پیگیری <select name="kind"><option value="call">تماس</option><option value="note">یادداشت</option><option value="meeting">جلسه</option></select></label><label>متن <textarea name="body" required maxlength="2000"></textarea></label><button>ثبت پیگیری</button></form></article>{% endfor %}</section>{% endif %}

@@ -35,9 +35,12 @@ class TransitionRequest(serializers.Serializer):
     note = serializers.CharField(required=False, max_length=1000, allow_blank=True)
 
 
-class AssignRequest(serializers.Serializer):
-    driver = serializers.IntegerField(min_value=1)
+class AssignInspectorRequest(serializers.Serializer):
     inspector = serializers.IntegerField(min_value=1)
+
+
+class AssignRequest(AssignInspectorRequest):
+    driver = serializers.IntegerField(min_value=1)
 
 
 class SettlementRequest(serializers.Serializer):

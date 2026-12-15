@@ -1,0 +1,63 @@
+{% for report, rows, can_review in inspection_reviews %}
+<section class="ops-row">
+  <h4>گزارش بازرسی {{ report.get_stage_display }}</h4>
+  <p>متصدی {{ report.inspector }} · {% if can_review %}در انتظار تصمیم اپراتور{% else %}{{ report.get_decision_display }}{% endif %}</p>
+  {% if report.decision_note %}<p>{{ report.decision_note }}</p>{% endif %}
+  {% if can_review %}
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="record" value="{{ item.pk }}">
+    <input type="hidden" name="action" value="inspection_decision">
+    <input type="hidden" name="inspection" value="{{ report.pk }}">
+  {% endif %}
+  {% for row in rows %}
+  <fieldset class="ops-section">
+    <legend>{{ row.label }}</legend>
+    {% if row.photo %}
+      {% url 'inspection-photo-download' row.photo.pk as photo_url %}
+      {% if row.preview %}
+        <p><a href="{{ photo_url }}?preview=1"><img src="{{ photo_url }}?preview=1" alt="{{ row.label }}" loading="lazy" style="width:min(100%, 22rem);height:auto"></a></p>
+      {% endif %}
+      <p><a href="{{ photo_url }}">دانلود {{ row.label }}</a></p>
+    {% elif row.is_check %}
+      <p>{% if row.value %}تأیید شده توسط متصدی{% else %}تأیید نشده توسط متصدی{% endif %}</p>
+    {% elif row.key == 'field_discrepancies' %}
+      <ul>{% for discrepancy in row.value %}<li>{{ discrepancy }}</li>{% endfor %}</ul>
+    {% else %}
+      <p>{{ row.value|linebreaksbr }}</p>
+    {% endif %}
+    {% if row.note %}<p>{{ row.note }}</p>{% endif %}
+    {% if can_review %}
+      <input type="hidden" name="previous_item_review_{{ row.key }}" value="{{ row.decision }}">
+      <label>تصمیم دربارهٔ {{ row.label }}
+        <select name="item_review_{{ row.key }}">
+          <option value="">بررسی نشده</option>
+          <option value="approved"{% if row.decision == 'approved' %} selected{% endif %}>تأیید</option>
+          <option value="rejected"{% if row.decision == 'rejected' %} selected{% endif %}>رد</option>
+        </select>
+      </label>
+    {% elif row.decision == 'approved' %}
+      <p>تأیید اپراتور</p>
+    {% elif row.decision == 'rejected' %}
+      <p>رد اپراتور</p>
+    {% endif %}
+  </fieldset>
+  {% endfor %}
+  {% if can_review %}
+    <div class="ops-form">
+      <button type="submit" name="review_mode" value="items">ذخیرهٔ تصمیم‌های موردی</button>
+      <label>تصمیم نهایی
+        <select name="decision">
+          <option value="">انتخاب تصمیم</option>
+          <option value="approved">تأیید گزارش</option>
+          <option value="corrected">تأیید با اصلاح</option>
+          <option value="stopped">رد گزارش و توقف بار</option>
+        </select>
+      </label>
+      <label>یادداشت تصمیم نهایی <input name="note" minlength="3" maxlength="500"></label>
+      <button type="submit" name="review_mode" value="final">ثبت تصمیم بازرسی</button>
+    </div>
+  </form>
+  {% endif %}
+</section>
+{% endfor %}

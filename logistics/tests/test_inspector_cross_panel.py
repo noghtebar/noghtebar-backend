@@ -2,10 +2,11 @@ import tempfile
 from io import BytesIO
 
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import override_settings
+from django.test import Client, override_settings
+from django.urls import reverse
 from PIL import Image
 
-from logistics.models import Inspection, Shipment, User
+from logistics.models import Inspection, Notification, Shipment, User
 from logistics.tests.test_api import FreightTests
 
 
@@ -17,6 +18,109 @@ def png():
 
 @override_settings(MEDIA_ROOT=tempfile.gettempdir() + "/alamut-inspector-flow")
 class InspectorAndCrossPanelTests(FreightTests):
+    @override_settings(MULTI_APP=False, SECURE_SSL_REDIRECT=False)
+    def test_operator_assigns_inspector_and_approves_report_after_driver_accepts(self):
+        driver = self.users["driver"]
+        inspector = self.users["inspector"]
+        shipment = self.shipment(status="approved", requires_inspector=True)
+        endpoint = f"shipments/{shipment.pk}/"
+        self.as_role("driver")
+        self.assertEqual(self.post(endpoint + "accept/", {}).status_code, 200)
+        self.assertEqual(self.post(endpoint + "transition/", {"status": "en_route_pickup"}).status_code, 400)
+        self.as_role("inspector")
+        self.assertEqual(self.client.get("/api/" + endpoint).status_code, 404)
+
+        operator = self.users["operator"]
+        operator.is_staff = True
+        operator.save(update_fields=["is_staff"])
+        admin = Client()
+        admin.force_login(operator)
+        url = reverse("admin:alamut_operations") + f"?section=shipment&record={shipment.pk}"
+        self.assertContains(admin.get(url), "تخصیص متصدی")
+        assignment = {"record": shipment.pk, "action": "assign_inspector", "inspector": inspector.pk}
+        self.assertEqual(admin.post(url, assignment).status_code, 302)
+        self.assertEqual(admin.post(url, assignment).status_code, 302)
+        shipment.refresh_from_db()
+        self.assertEqual((shipment.driver_id, shipment.inspector_id, shipment.status), (driver.pk, inspector.pk, "assigned"))
+        self.assertEqual(Notification.objects.filter(shipment=shipment, user=inspector).count(), 1)
+
+        self.assertEqual([row["id"] for row in self.client.get("/api/shipments/").data["results"]], [shipment.pk])
+        self.as_role("driver")
+        for stage in ("en_route_pickup", "arrived_pickup"):
+            result = self.post(endpoint + "transition/", {"status": stage})
+            self.assertEqual(result.status_code, 200, result.data)
+
+        self.as_role("inspector")
+        uploaded = self.client.post("/api/" + endpoint + "inspection-photos/", {"file": png(), "kind": "cargo"})
+        self.assertEqual(uploaded.status_code, 200, uploaded.data)
+        self.assertNotContains(admin.get(url), "ثبت تصمیم بازرسی")
+        finalized = self.post(endpoint + "inspection-report/", {
+            "stage": "loading", "finalize": True, "seal_number": "QA-SEAL",
+            "notes": "گزارش متصدی آزمایشی",
+            "checklist": [{"key": "vehicle_present", "checked": True, "note": "در محل حاضر بود"}],
+        })
+        self.assertEqual(finalized.status_code, 200, finalized.data)
+        page = admin.get(url)
+        self.assertContains(page, "ثبت تصمیم بازرسی")
+        self.assertContains(page, "QA-SEAL")
+        self.assertContains(page, "در محل حاضر بود")
+        photo = finalized.data["photos"][0]
+        self.assertContains(page, photo["url"] + "?preview=1")
+        preview = admin.get(photo["url"] + "?preview=1")
+        self.assertEqual(preview["Content-Type"], "image/png")
+        self.assertTrue(preview["Content-Disposition"].startswith("inline"))
+        preview.close()
+        decision = {
+            "record": shipment.pk, "action": "inspection_decision",
+            "inspection": finalized.data["id"], "decision": "approved", "note": "گزارش بررسی شد",
+        }
+        photo_key = f"photo_{photo['id']}"
+        self.assertEqual(admin.post(url, {
+            **decision, "review_mode": "items", "item_review_check_vehicle_present": "approved",
+            f"item_review_{photo_key}": "rejected",
+        }).status_code, 302)
+        report = Inspection.objects.get(pk=finalized.data["id"])
+        self.assertEqual(report.item_reviews, {"check_vehicle_present": "approved", photo_key: "rejected"})
+        self.assertFalse(report.passed)
+        self.assertEqual(admin.post(url, decision).status_code, 302)
+        report.refresh_from_db()
+        self.assertEqual(report.decision, "pending")
+        self.assertEqual(admin.post(url, {**decision, "decision": "corrected"}).status_code, 302)
+        self.as_role("driver")
+        detail = self.client.get("/api/" + endpoint)
+        self.assertTrue(detail.data["inspections"][0]["passed"])
+        reviewed = admin.get(url)
+        self.assertNotContains(reviewed, "ثبت تصمیم بازرسی")
+        self.assertContains(reviewed, "رد اپراتور")
+        self.assertContains(reviewed, photo["url"] + "?preview=1")
+
+    @override_settings(MULTI_APP=False, SECURE_SSL_REDIRECT=False)
+    def test_operator_can_reject_a_legacy_report_that_only_the_inspector_approved(self):
+        inspector = self.users["inspector"]
+        shipment = self.shipment(status="arrived_pickup", driver=self.users["driver"], inspector=inspector)
+        self.as_role("inspector")
+        result = self.post(f"shipments/{shipment.pk}/inspect/", {
+            "stage": "loading", "packaging_ok": True, "weight_ok": True, "vehicle_ok": True,
+            "seal_number": "LEGACY", "notes": "گزارش با فرم قدیمی",
+        })
+        self.assertEqual(result.status_code, 201, result.data)
+        self.assertTrue(result.data["passed"])
+        operator = self.users["operator"]
+        operator.is_staff = True
+        operator.save(update_fields=["is_staff"])
+        admin = Client()
+        admin.force_login(operator)
+        url = reverse("admin:alamut_operations") + f"?section=shipment&record={shipment.pk}"
+        self.assertContains(admin.get(url), "رد گزارش و توقف بار")
+        self.assertEqual(admin.post(url, {
+            "record": shipment.pk, "action": "inspection_decision", "inspection": result.data["id"],
+            "decision": "stopped", "note": "پلمب باید دوباره بررسی شود",
+        }).status_code, 302)
+        shipment.refresh_from_db()
+        self.assertEqual(shipment.status, "on_hold")
+        self.assertNotContains(admin.get(url), "ثبت تصمیم بازرسی")
+        self.assertContains(admin.get(url), "گزارش با فرم قدیمی")
+
     @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=False, DEMO_ENABLED=True, SMS_USERNAME="", SMS_PASSWORD="")
     def test_define_inspector_otp_and_photo_keeps_checklist(self):
         self.as_role("operator")

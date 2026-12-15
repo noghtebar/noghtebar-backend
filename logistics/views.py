@@ -31,6 +31,7 @@ from .schema import *
 from .models import *
 from .serializers import *
 from .inspector_flow import (
+    assign_inspector,
     create_inspector,
     decide_inspection,
     inspector_public,
@@ -452,6 +453,15 @@ class ShipmentViewSet(viewsets.ModelViewSet):
             inspector,
             offer.amount if offer else None,
         )
+        return Response(self.get_serializer(result).data)
+
+    @extend_schema(request=AssignInspectorRequest, responses=ShipmentSerializer)
+    @action(detail=True, methods=["post"], url_path="assign-inspector")
+    def assign_inspector(self, request, pk=None):
+        shipment = self.get_object()
+        serializer = AssignInspectorRequest(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = assign_inspector(request.user, shipment.pk, serializer.validated_data["inspector"])
         return Response(self.get_serializer(result).data)
 
     @extend_schema(request=InspectionSerializer, responses={201: InspectionSerializer})
@@ -1701,6 +1711,7 @@ def inspection_decision(request, pk):
         pk,
         request.data.get("decision"),
         request.data.get("note"),
+        request.data.get("item_reviews"),
     )
     return Response(ShipmentSerializer(shipment, context={"request": request}).data)
 
@@ -1718,4 +1729,6 @@ def inspection_photo_download(request, pk):
     }
     if not allowed:
         raise PermissionDenied()
-    return FileResponse(photo.file.open("rb"), as_attachment=True, filename=photo.file.name.rsplit("/", 1)[-1])
+    filename = photo.file.name.rsplit("/", 1)[-1]
+    preview = request.query_params.get("preview") == "1" and filename.lower().endswith((".png", ".jpg", ".jpeg"))
+    return FileResponse(photo.file.open("rb"), as_attachment=not preview, filename=filename)

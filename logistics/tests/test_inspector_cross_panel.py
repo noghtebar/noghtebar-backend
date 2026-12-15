@@ -19,6 +19,49 @@ def png():
 @override_settings(MEDIA_ROOT=tempfile.gettempdir() + "/alamut-inspector-flow")
 class InspectorAndCrossPanelTests(FreightTests):
     @override_settings(MULTI_APP=False, SECURE_SSL_REDIRECT=False)
+    def test_delivery_hold_cannot_be_released_by_a_loading_report(self):
+        inspector = self.users["inspector"]
+        shipment = self.shipment(
+            status="on_hold", hold_resume="near_destination",
+            driver=self.users["driver"], inspector=inspector,
+        )
+        loading = Inspection.objects.create(
+            shipment=shipment, inspector=inspector, stage="loading",
+            packaging_ok=True, weight_ok=True, vehicle_ok=True, passed=True, decision="approved",
+        )
+        self.as_role("operator")
+        stale = self.post(f"inspections/{loading.pk}/decision/", {
+            "decision": "approved", "note": "این گزارش مربوط به بارگیری است",
+        })
+        self.assertEqual(stale.status_code, 400, stale.data)
+        shipment.refresh_from_db()
+        self.assertEqual(shipment.status, "on_hold")
+
+        self.as_role("inspector")
+        endpoint = f"shipments/{shipment.pk}/"
+        uploaded = self.client.post("/api/" + endpoint + "inspection-photos/", {"file": png(), "kind": "cargo"})
+        self.assertEqual(uploaded.status_code, 200, uploaded.data)
+        self.assertEqual(uploaded.data["stage"], "delivery")
+        submitted = self.post(endpoint + "inspection-report/", {"finalize": True})
+        self.assertEqual(submitted.status_code, 200, submitted.data)
+        self.assertEqual(submitted.data["stage"], "delivery")
+
+        operator = self.users["operator"]
+        operator.is_staff = True
+        operator.save(update_fields=["is_staff"])
+        admin = Client()
+        admin.force_login(operator)
+        url = reverse("admin:alamut_operations") + f"?section=shipment&record={shipment.pk}"
+        self.assertContains(admin.get(url), f'<input type="hidden" name="inspection" value="{submitted.data["id"]}">', html=True)
+        self.assertNotContains(admin.get(url), f'<input type="hidden" name="inspection" value="{loading.pk}">', html=True)
+        self.assertEqual(admin.post(url, {
+            "record": shipment.pk, "action": "inspection_decision", "inspection": submitted.data["id"],
+            "decision": "approved", "note": "گزارش بازرسی تحویل بررسی شد",
+        }).status_code, 302)
+        shipment.refresh_from_db()
+        self.assertEqual(shipment.status, "near_destination")
+
+    @override_settings(MULTI_APP=False, SECURE_SSL_REDIRECT=False)
     def test_operator_assigns_inspector_and_approves_report_after_driver_accepts(self):
         driver = self.users["driver"]
         inspector = self.users["inspector"]
@@ -69,7 +112,7 @@ class InspectorAndCrossPanelTests(FreightTests):
         preview = admin.get(photo["url"] + "?preview=1")
         self.assertEqual(preview["Content-Type"], "image/png")
         self.assertTrue(preview["Content-Disposition"].startswith("inline"))
-        preview.close()
+        self.assertTrue(b"".join(preview.streaming_content).startswith(b"\x89PNG\r\n\x1a\n"))
         decision = {
             "record": shipment.pk, "action": "inspection_decision",
             "inspection": finalized.data["id"], "decision": "approved", "note": "گزارش بررسی شد",

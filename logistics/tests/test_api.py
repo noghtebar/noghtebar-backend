@@ -944,7 +944,6 @@ class FreightTests(TestCase):
         preview = self.client.get(document.data["files"][0]["url"] + "?preview=1")
         self.assertEqual(preview.status_code, 200)
         self.assertEqual(b"".join(preview.streaming_content), png)
-        preview.close()
 
     @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=False, DEMO_ENABLED=True)
     def test_owner_otp_login(self):

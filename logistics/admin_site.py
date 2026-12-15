@@ -9,8 +9,7 @@ from django.contrib.auth import authenticate
 from django.contrib.auth.decorators import login_not_required
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import CharField, Count, Exists, Min, OuterRef, Prefetch, Q
-from django.db.models.functions import Cast
+from django.db.models import Count, Min, Prefetch, Q
 from django.utils import timezone
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
@@ -79,14 +78,23 @@ def operations_for(queryset, selected, limit=50):
     return queryset.filter(pk=selected.pk) if selected is not None else queryset[:limit]
 
 
-def inspection_reports(shipment):
-    audit_entries = AuditLog.objects.filter(object_id=Cast(OuterRef("pk"), CharField()))
-    return shipment.inspections.annotate(
-        submitted=Exists(audit_entries.filter(action="inspection.report", detail__finalize=True)),
-        operator_decided=Exists(audit_entries.filter(action="inspection.decision")),
-    ).filter(
-        Q(submitted=True) | ~Q(decision="pending"),
-    )
+def inspection_reports(shipment, report_id=None):
+    reports = shipment.inspections.select_related("inspector").prefetch_related("photos")
+    if report_id is not None:
+        reports = reports.filter(pk=report_id)
+    reports = list(reports)
+    audit_entries = AuditLog.objects.filter(object_id__in=[str(report.pk) for report in reports]).filter(
+        Q(action="inspection.decision") | Q(action="inspection.report", detail__finalize=True),
+    ).order_by().values_list("action", "object_id").distinct()
+    submitted = set()
+    decided = set()
+    for action, object_id in audit_entries:
+        (decided if action == "inspection.decision" else submitted).add(object_id)
+    return [
+        (report, can_review_inspection(report, shipment, str(report.pk) in decided))
+        for report in reports
+        if report.decision != "pending" or str(report.pk) in submitted
+    ]
 
 
 class OperatorLoginForm(AdminAuthenticationForm):
@@ -400,8 +408,8 @@ class AlamutAdminSite(admin.AdminSite):
                     raise forms.ValidationError("عملیات با رکورد انتخاب‌شده مطابقت ندارد.")
                 if action == "inspection_decision":
                     report_id = forms.IntegerField(min_value=1).clean(payload.get("inspection"))
-                    report = inspection_reports(selected).filter(pk=report_id).first() if section == "shipment" else None
-                    if report is None or not can_review_inspection(report, selected.status, report.operator_decided):
+                    reports = inspection_reports(selected, report_id) if section == "shipment" else []
+                    if not reports or not reports[0][1]:
                         raise forms.ValidationError("گزارش بازرسی منتظر بررسی برای این محموله پیدا نشد.")
                     if payload.get("review_mode") == "final" and not payload.get("decision"):
                         raise forms.ValidationError("تصمیم نهایی گزارش بازرسی را انتخاب کنید.")
@@ -499,8 +507,8 @@ class AlamutAdminSite(admin.AdminSite):
             if shipments
             else [],
             "inspection_reviews": [
-                (report, inspection_review_rows(report), can_review_inspection(report, selected.status, report.operator_decided))
-                for report in inspection_reports(selected).select_related("inspector").prefetch_related("photos")
+                (report, inspection_review_rows(report), can_review)
+                for report, can_review in inspection_reports(selected)
             ]
             if section == "shipment"
             else [],

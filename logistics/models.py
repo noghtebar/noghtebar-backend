@@ -201,6 +201,7 @@ class Shipment(models.Model):
         max_length=1000, blank=True, verbose_name="نشانی مقصد"
     )
     recipient_name = models.CharField(max_length=100, verbose_name="نام گیرنده")
+    recipient_is_self = models.BooleanField(null=True, blank=True, verbose_name="گیرنده صاحب بار است")
     recipient_phone = models.CharField(
         max_length=11,
         validators=[RegexValidator(MOBILE_PATTERN)],

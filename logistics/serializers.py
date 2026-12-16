@@ -275,7 +275,7 @@ class ShipmentSerializer(LocalizedInputSerializer):
     inspections = InspectionSerializer(many=True, read_only=True)
     documents = DocumentSerializer(many=True, read_only=True)
     locations = serializers.SerializerMethodField()
-    recipient_is_self = serializers.BooleanField(write_only=True, required=False)
+    recipient_is_self = serializers.BooleanField(required=False, allow_null=True)
     trailer_variants = serializers.ListField(
         child=serializers.ChoiceField(choices=list(TRAILER_LABELS)),
         required=False,
@@ -336,6 +336,7 @@ class ShipmentSerializer(LocalizedInputSerializer):
                 "origin_address",
                 "destination_address",
                 "recipient_name",
+                "recipient_is_self",
                 "recipient_phone",
                 "owner_name",
                 "events",
@@ -478,6 +479,13 @@ class ShipmentSerializer(LocalizedInputSerializer):
                 entered = data.get(field)
                 if entered and entered != getattr(self.instance, field, None) and not validator(entered):
                     raise serializers.ValidationError({field: message})
+        if self_recipient is not None:
+            data["recipient_is_self"] = self_recipient
+        elif self.instance and any(
+            field in data and data[field] != getattr(self.instance, field)
+            for field in ("recipient_name", "recipient_phone", "recipient_national_id")
+        ):
+            data["recipient_is_self"] = None
         if not tractor:
             if data.get("trailer_variants"):
                 raise serializers.ValidationError({"tractor_type": "نوع کشنده را انتخاب کنید."})

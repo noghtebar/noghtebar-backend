@@ -642,7 +642,7 @@ class AddressViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         return (
-            SavedAddress.objects.filter(user=self.request.user)
+            SavedAddress.objects.filter(user=self.request.user).order_by("pk")
             if self.request.user.is_authenticated
             else SavedAddress.objects.none()
         )

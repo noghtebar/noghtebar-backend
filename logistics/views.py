@@ -261,6 +261,20 @@ class ShipmentViewSet(viewsets.ModelViewSet):
     serializer_class = ShipmentSerializer
     http_method_names = ["get", "post", "patch", "head", "options"]
 
+    @action(detail=False, methods=["get"], url_path="recent-places")
+    def recent_places(self, request):
+        if request.user.role != "owner":
+            raise PermissionDenied()
+        shipments = Shipment.objects.filter(owner=request.user)
+        return Response({
+            side: [
+                {"name": row[side], "province": row[side + "_province"]}
+                for row in shipments.exclude(**{side: ""}).values(side, side + "_province")
+                .annotate(last_used=Max("created_at")).order_by("-last_used", side)[:25]
+            ]
+            for side in ("origin", "destination")
+        })
+
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return Shipment.objects.none()

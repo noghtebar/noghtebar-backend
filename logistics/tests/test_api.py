@@ -93,6 +93,19 @@ class FreightTests(TestCase):
         self.assertTrue(Notification.objects.filter(shipment=s, user=s.owner).exists())
         self.assertTrue(AuditLog.objects.filter(action="shipment.pending").exists())
 
+    def test_owner_route_history_and_recipient_choice_are_private(self):
+        response = self.post("shipments/", self.payload(recipient_is_self=False))
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["recipient_is_self"], False)
+        self.shipment()
+        history = self.client.get("/api/shipments/recent-places/")
+        self.assertEqual(history.status_code, 200, history.data)
+        self.assertEqual(history.data["origin"], [{"name": "تهران", "province": ""}])
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get("/api/shipments/recent-places/").data["origin"], [])
+        self.as_role("driver")
+        self.assertEqual(self.client.get("/api/shipments/recent-places/").status_code, 403)
+
     def test_phone_only_owner_can_browse_but_cannot_create_until_approved(self):
         self.client.force_authenticate(self.other)
         for path in ("dashboard/", "shipments/", "invoices/", "tickets/", "notifications/", "addresses/", "owner-identity/"):

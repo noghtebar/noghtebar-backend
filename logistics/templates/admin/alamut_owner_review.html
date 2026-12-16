@@ -36,7 +36,6 @@
                 <h3>{{ item.label }}</h3>
                 {% if item.file %}
                 <img class="alamut-attachment-image" src="{% url 'owner-kyc-download' item.file.pk %}?preview=1" alt="پیش‌نمایش تصویر {{ item.label }}" loading="lazy">
-                <a class="alamut-download" href="{% url 'owner-kyc-download' item.file.pk %}">دانلود تصویر</a>
                 {% else %}
                 <span class="alamut-status" data-status="rejected">بارگذاری نشده</span>
                 {% endif %}

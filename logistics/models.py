@@ -535,6 +535,10 @@ class Document(models.Model):
     file = models.FileField(upload_to=document_path, verbose_name="فایل")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="زمان ثبت")
 
+    @property
+    def is_image(self):
+        return self.file.name.lower().endswith((".jpg", ".jpeg", ".png"))
+
     class Meta:
         verbose_name = "سند بار"
         verbose_name_plural = "اسناد بار"

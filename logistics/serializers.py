@@ -15,7 +15,7 @@ from .input_validation import (
     normalize_digits,
     postal_code_ok,
 )
-from .services import dossier_locked, driver_market_enabled, owner_block_message
+from .services import dossier_locked, driver_market_enabled, owner_block_message, versioned_file_url
 from .places import TEHRAN_ZONES, haversine, lookup
 from .vehicle_matching import TRACTOR_KINDS, TRAILER_LABELS, TRAILER_VARIANTS
 
@@ -220,13 +220,14 @@ class InspectionSerializer(serializers.ModelSerializer):
 
 class DocumentSerializer(serializers.ModelSerializer):
     url = serializers.SerializerMethodField()
+    is_image = serializers.BooleanField(read_only=True)
 
     def get_url(self, obj) -> str:
-        return f"/api/documents/{obj.id}/download/"
+        return versioned_file_url(f"/api/documents/{obj.id}/download/", obj.file)
 
     class Meta:
         model = Document
-        fields = ["id", "name", "url", "created_at"]
+        fields = ["id", "name", "url", "created_at", "uploaded_by", "is_image"]
 
 
 class LocationSerializer(serializers.ModelSerializer):
@@ -658,7 +659,7 @@ class ComplaintPhotoSerializer(serializers.ModelSerializer):
     url = serializers.SerializerMethodField()
 
     def get_url(self, obj) -> str:
-        return f"/api/complaint-photos/{obj.id}/download/"
+        return versioned_file_url(f"/api/complaint-photos/{obj.id}/download/", obj.file)
 
     class Meta:
         model = ComplaintPhoto
@@ -732,7 +733,7 @@ class OwnerKycFileSerializer(serializers.ModelSerializer):
     url = serializers.SerializerMethodField()
 
     def get_url(self, obj) -> str:
-        return f"/api/owner-kyc/{obj.id}/download/"
+        return versioned_file_url(f"/api/owner-kyc/{obj.id}/download/", obj.file)
 
     class Meta:
         model = OwnerKycFile
@@ -743,9 +744,16 @@ class OwnerIdentitySerializer(serializers.ModelSerializer):
     files = OwnerKycFileSerializer(many=True, read_only=True)
     user_name = serializers.CharField(source="user.get_full_name", read_only=True)
     editable = serializers.SerializerMethodField()
+    replacement_ready = serializers.SerializerMethodField()
 
     def get_editable(self, obj) -> bool:
         return not dossier_locked(obj)
+
+    def get_replacement_ready(self, obj) -> bool:
+        return obj.status == "rejected" and AuditLog.objects.filter(
+            actor_id=obj.user_id, action="owner_identity.replace_photo",
+            object_id=str(obj.pk), created_at__gte=obj.updated_at,
+        ).exists()
 
     class Meta:
         model = OwnerIdentity
@@ -757,6 +765,7 @@ class OwnerIdentitySerializer(serializers.ModelSerializer):
             "updated_at",
             "user_name",
             "editable",
+            "replacement_ready",
             "files",
         ]
         read_only_fields = ["id", "status", "note", "updated_at"]

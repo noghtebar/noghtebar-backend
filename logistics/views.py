@@ -256,6 +256,23 @@ def shipment_scope(user, market=True):
     return qs.none()
 
 
+def validate_shipment_document(file, *, image_only=False):
+    if not file or file.size > 10 * 1024 * 1024:
+        raise ValidationError("فایل معتبر با حجم حداکثر ۱۰ مگابایت انتخاب کنید.")
+    ext = file.name.rsplit(".", 1)[-1].lower()
+    signature = file.read(12)
+    file.seek(0)
+    if (ext in ("jpg", "jpeg") and signature.startswith(b"\xff\xd8\xff")) or (
+        ext == "png" and signature.startswith(b"\x89PNG\r\n\x1a\n")
+    ):
+        return file
+    if image_only:
+        raise ValidationError("فقط تصاویر JPG و PNG معتبر پذیرفته می‌شوند.")
+    if ext == "pdf" and signature.startswith(b"%PDF-"):
+        return file
+    raise ValidationError("فقط PDF، JPG و PNG معتبر پذیرفته می‌شود.")
+
+
 class ShipmentViewSet(viewsets.ModelViewSet):
     queryset = Shipment.objects.none()
     serializer_class = ShipmentSerializer
@@ -532,19 +549,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
         shipment = self.get_object()
         if request.user.role == "driver" and shipment.driver_id != request.user.pk:
             raise PermissionDenied()
-        file = request.FILES.get("file")
-        if not file or file.size > 10 * 1024 * 1024:
-            raise ValidationError("فایل معتبر با حجم حداکثر ۱۰ مگابایت انتخاب کنید.")
-        ext = file.name.rsplit(".", 1)[-1].lower()
-        signature = file.read(12)
-        file.seek(0)
-        valid = (
-            (ext == "pdf" and signature.startswith(b"%PDF-"))
-            or (ext in ["jpg", "jpeg"] and signature.startswith(b"\xff\xd8\xff"))
-            or (ext == "png" and signature.startswith(b"\x89PNG\r\n\x1a\n"))
-        )
-        if not valid:
-            raise ValidationError("فقط PDF، JPG و PNG معتبر پذیرفته می‌شود.")
+        file = validate_shipment_document(request.FILES.get("file"))
         doc = Document.objects.create(
             shipment=shipment, uploaded_by=request.user, file=file, name=file.name[:180]
         )
@@ -918,11 +923,43 @@ def download(request, pk):
         Document, pk=pk, shipment__in=shipment_scope(request.user, market=False)
     )
     try:
-        return FileResponse(doc.file.open("rb"), as_attachment=True, filename=doc.name)
+        inline = doc.is_image and request.query_params.get("preview") == "1"
+        content_type = "image/png" if doc.file.name.lower().endswith(".png") else "image/jpeg"
+        return FileResponse(doc.file.open("rb"), as_attachment=not inline, filename=doc.name,
+                            content_type=content_type if inline else None,
+                            headers={"Cache-Control": "private, no-store"})
     except FileNotFoundError as error:
         from rest_framework.exceptions import NotFound
 
         raise NotFound("فایل این سند پیدا نشد.") from error
+
+
+@extend_schema(methods=["PATCH"], request={"multipart/form-data": UploadRequest}, responses=DocumentSerializer)
+@extend_schema(methods=["DELETE"], request=None, responses={204: None})
+@api_view(["PATCH", "DELETE"])
+@transaction.atomic
+def manage_shipment_photo(request, pk):
+    if request.user.role != "owner":
+        raise PermissionDenied()
+    doc = get_object_or_404(
+        Document.objects.select_for_update(), pk=pk, uploaded_by=request.user, shipment__owner=request.user,
+    )
+    if not doc.is_image:
+        raise ValidationError("فقط تصاویر بار قابل جایگزینی یا حذف هستند.")
+    previous = doc.file
+    if request.method == "DELETE":
+        audit(request.user, "document.delete", doc)
+        doc.delete()
+        transaction.on_commit(lambda: previous.delete(save=False), robust=True)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    replacement = validate_shipment_document(request.FILES.get("file"), image_only=True)
+    doc.file = replacement
+    doc.name = replacement.name[:180]
+    doc.save(update_fields=["file", "name"])
+    audit(request.user, "document.replace", doc)
+    transaction.on_commit(lambda: previous.delete(save=False), robust=True)
+    return Response(DocumentSerializer(doc).data)
 
 
 @extend_schema(responses={(200, "application/octet-stream"): OpenApiTypes.BINARY})
@@ -934,13 +971,41 @@ def complaint_photo(request, pk):
     try:
         return FileResponse(
             photo.file.open("rb"),
-            as_attachment=True,
+            as_attachment=request.query_params.get("preview") != "1",
             filename=photo.file.name.rsplit("/", 1)[-1],
+            headers={"Cache-Control": "private, no-store"},
         )
     except FileNotFoundError as error:
         from rest_framework.exceptions import NotFound
 
         raise NotFound("فایل این مدرک پیدا نشد.") from error
+
+
+@extend_schema(methods=["PATCH"], request={"multipart/form-data": UploadRequest}, responses=ComplaintPhotoSerializer)
+@extend_schema(methods=["DELETE"], request=None, responses={204: None})
+@api_view(["PATCH", "DELETE"])
+@transaction.atomic
+def manage_complaint_photo(request, pk):
+    photo = get_object_or_404(
+        ComplaintPhoto.objects.select_related("complaint").select_for_update(),
+        pk=pk, complaint__user=request.user, uploaded_by=request.user,
+    )
+    if photo.complaint.status != "pending":
+        raise PermissionDenied("ویرایش تصاویر فقط برای شکایت در انتظار بررسی ممکن است.")
+    previous = photo.file
+    complaint_id = photo.complaint_id
+    if request.method == "DELETE":
+        audit(request.user, "complaint.photo_delete", photo)
+        photo.delete()
+        response = Response(status=status.HTTP_204_NO_CONTENT)
+    else:
+        photo.file = validate_shipment_document(request.FILES.get("file"), image_only=True)
+        photo.save(update_fields=["file"])
+        audit(request.user, "complaint.photo_replace", photo)
+        response = Response(ComplaintPhotoSerializer(photo).data)
+    transaction.on_commit(lambda: previous.delete(save=False), robust=True)
+    enqueue("complaint.changed", resource_id=complaint_id)
+    return response
 
 
 @extend_schema(responses={(200, "application/octet-stream"): OpenApiTypes.BINARY})
@@ -1273,6 +1338,8 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
         if dossier_locked(identity):
             raise PermissionDenied(DOSSIER_LOCKED_MESSAGE)
         if identity.id_type != id_type:
+            if identity.files.count() == 2:
+                raise ValidationError("پس از بارگذاری هر دو تصویر، تغییر نوع مدرک ممکن نیست.")
             files = list(identity.files.all())
             identity.files.all().delete()
             for document in files:
@@ -1288,7 +1355,8 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
     def files(self, request, pk=None):
         user = User.objects.select_for_update().get(pk=request.user.pk)
         identity = get_object_or_404(OwnerIdentity, pk=pk, user=user)
-        if user.role != "owner" or dossier_locked(identity):
+        replacing_rejected = identity.status == "rejected"
+        if user.role != "owner" or (dossier_locked(identity) and not replacing_rejected):
             raise PermissionDenied(DOSSIER_LOCKED_MESSAGE)
         if request.data.get("id_type", identity.id_type) != identity.id_type:
             raise ValidationError("نوع مدرک تغییر کرده است. صفحه را تازه کنید.")
@@ -1304,6 +1372,9 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
         )
         if previous and previous.file.name != document.file.name:
             transaction.on_commit(lambda: previous.file.delete(save=False))
+        if replacing_rejected:
+            audit(user, "owner_identity.replace_photo", identity, {"slot": slot})
+            return Response(OwnerIdentitySerializer(identity).data)
         identity.status = "pending" if identity.files.count() == 2 else "missing"
         identity.save(update_fields=["status", "updated_at"])
         return Response(OwnerIdentitySerializer(identity).data)
@@ -1313,13 +1384,20 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
     def submit(self, request, pk=None):
         user = User.objects.select_for_update().get(pk=request.user.pk)
         identity = get_object_or_404(OwnerIdentity, pk=pk, user=user)
-        if dossier_locked(identity):
+        replacing_rejected = identity.status == "rejected"
+        if dossier_locked(identity) and not replacing_rejected:
             raise PermissionDenied(DOSSIER_LOCKED_MESSAGE)
+        if replacing_rejected and not AuditLog.objects.filter(
+            actor=user, action="owner_identity.replace_photo",
+            object_id=str(identity.pk), created_at__gte=identity.updated_at,
+        ).exists():
+            raise ValidationError("ابتدا تصویر ردشده را جایگزین کنید.")
         if not owner_identity_fields_complete(user) or identity.files.count() != 2:
             raise ValidationError("اطلاعات و هر دو تصویر را برای ارسال تکمیل کنید.")
         identity.status = "pending"
         identity.note = ""
-        identity.save(update_fields=["status", "note", "updated_at"])
+        identity.first_seen_at = None
+        identity.save(update_fields=["status", "note", "first_seen_at", "updated_at"])
         return Response(OwnerIdentitySerializer(identity).data)
 
     @action(detail=True, methods=["post"])

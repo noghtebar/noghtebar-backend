@@ -68,11 +68,13 @@ urlpatterns = [
     path("api/team/", v.team),
     path("api/team/<int:pk>/verify/", v.verify_user),
     path("api/documents/<int:pk>/download/", v.download, name="shipment-document-download"),
+    path("api/documents/<int:pk>/photo/", v.manage_shipment_photo, name="shipment-photo-manage"),
     path(
         "api/complaint-photos/<int:pk>/download/",
         v.complaint_photo,
         name="complaint-photo-download",
     ),
+    path("api/complaint-photos/<int:pk>/", v.manage_complaint_photo, name="complaint-photo-manage"),
     path("api/owner-kyc/<int:pk>/download/", v.owner_kyc_download, name="owner-kyc-download"),
     path("api/tracking/", v.track),
     path("api/contact/", v.ContactView.as_view()),

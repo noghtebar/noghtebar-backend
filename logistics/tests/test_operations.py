@@ -628,6 +628,26 @@ class OperationsTests(TestCase):
             200,
         )
 
+    def test_driver_can_replace_only_rejected_document_and_resubmit(self):
+        self.prepare()
+        self.client.force_authenticate(self.operator)
+        documents = [
+            {"id": doc.pk, "status": "rejected", "note": "عکس واضح نیست"} if doc.kind == "license"
+            else {"id": doc.pk, "status": "approved"}
+            for doc in self.driver.credentials.all()
+        ]
+        result = self.post(f"drivers/{self.driver.pk}/review/", {
+            "status": "rejected", "note": "تصویر گواهینامه را جایگزین کنید", "documents": documents,
+        })
+        self.assertEqual(result.status_code, 200, result.data)
+        self.client.force_authenticate(self.driver)
+        unrelated = self.client.post("/api/onboarding/documents/", {"kind": "insurance", "file": self.image()}, format="multipart")
+        self.assertEqual(unrelated.status_code, 403)
+        replaced = self.client.post("/api/onboarding/documents/", {"kind": "license", "file": self.image()}, format="multipart")
+        self.assertEqual(replaced.status_code, 201, replaced.data)
+        self.assertEqual(replaced.data["status"], "pending")
+        self.assertEqual(self.post("onboarding/submit/", {}).data["profile"]["status"], "submitted")
+
     def test_driver_cannot_review(self):
         self.prepare()
         self.assertEqual(
@@ -747,6 +767,51 @@ class OperationsTests(TestCase):
         self.assertEqual(self.owner.first_name, "Updated")
         self.client.force_authenticate(self.owner)
         self.assertEqual(self.client.patch("/api/auth/me/", {"first_name": "Applicant"}, format="json").status_code, 403)
+
+    def test_owner_can_replace_a_rejected_image_and_send_for_review_again(self):
+        self.owner.first_name, self.owner.last_name = "Owner", "Test"
+        self.owner.national_id, self.owner.postal_code = "0000000019", "1234567890"
+        self.owner.save()
+        identity = OwnerIdentity.objects.create(user=self.owner, id_type="national_card")
+        self.client.force_authenticate(self.owner)
+        endpoint = f"owner-identity/{identity.pk}/"
+        for slot in ("document", "selfie"):
+            result = self.client.post("/api/" + endpoint + "files/", {"slot": slot, "file": self.image()}, format="multipart")
+            self.assertEqual(result.status_code, 200, result.data)
+        original_urls = {file["slot"]: file["url"] for file in result.data["files"]}
+        original_files = list(identity.files.order_by("pk").values_list("file", flat=True))
+        switched = self.post("owner-identity/", {"id_type": "birth_certificate"})
+        self.assertEqual(switched.status_code, 400, switched.data)
+        identity.refresh_from_db()
+        self.assertEqual(identity.id_type, "national_card")
+        self.assertEqual(list(identity.files.order_by("pk").values_list("file", flat=True)), original_files)
+        OwnerIdentity.objects.filter(pk=identity.pk).update(status="rejected", first_seen_at=timezone.now())
+        self.assertEqual(self.post(endpoint + "submit/", {}).status_code, 400)
+        result = self.client.post("/api/" + endpoint + "files/", {"slot": "document", "file": self.image()}, format="multipart")
+        self.assertEqual(result.status_code, 200, result.data)
+        replaced_urls = {file["slot"]: file["url"] for file in result.data["files"]}
+        self.assertNotEqual(replaced_urls["document"], original_urls["document"])
+        self.assertEqual(replaced_urls["selfie"], original_urls["selfie"])
+        self.assertTrue(result.data["replacement_ready"])
+        self.assertEqual(self.post(endpoint + "submit/", {}).data["status"], "pending")
+
+    def test_driver_cannot_switch_after_uploading_an_identity_pair(self):
+        endpoint = "/api/onboarding/documents/"
+        responses = []
+        for kind in ("shenasnameh", "shenasnameh_selfie", "shenasnameh"):
+            result = self.client.post(endpoint, {"kind": kind, "file": self.image()}, format="multipart")
+            self.assertEqual(result.status_code, 201, result.data)
+            responses.append(result.data)
+        self.assertEqual(responses[0]["id"], responses[2]["id"])
+        self.assertNotEqual(responses[0]["url"], responses[2]["url"])
+        switched = self.client.post(
+            endpoint, {"kind": "national_card", "file": self.image()}, format="multipart"
+        )
+        self.assertEqual(switched.status_code, 400, switched.data)
+        self.assertCountEqual(
+            self.driver.credentials.values_list("kind", flat=True),
+            ["shenasnameh", "shenasnameh_selfie"],
+        )
 
     def test_driver_identity_and_license_photos_are_enough_for_approval(self):
         response = self.client.patch(

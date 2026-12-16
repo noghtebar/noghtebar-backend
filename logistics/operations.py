@@ -19,7 +19,7 @@ from .realtime import notify_document_rejection, notify_one
 from .models import *
 from .input_validation import LICENSE_NUMBER_ERROR, NATIONAL_ID_ERROR, digits_ok, national_id_ok
 from .serializers import LocalizedInputSerializer
-from .services import DOSSIER_LOCKED_MESSAGE, audit, dossier_locked, mark_dossier_seen, notify
+from .services import DOSSIER_LOCKED_MESSAGE, audit, dossier_locked, mark_dossier_seen, notify, versioned_file_url
 from .permissions import RolePermission
 
 LICENSE_CREDENTIALS = {"license", "license_selfie"}
@@ -170,7 +170,7 @@ def credential_data(doc):
         "note": doc.note,
         "name": doc.original_name,
         "uploaded_at": doc.uploaded_at,
-        "url": f"/api/credentials/{doc.pk}/download/",
+        "url": versioned_file_url(f"/api/credentials/{doc.pk}/download/", doc.file),
     }
 
 
@@ -262,9 +262,19 @@ def credential_upload(request):
     if kind not in dict(DriverCredential.KINDS):
         raise ValidationError("نوع مدرک معتبر نیست.")
     profile, _ = DriverProfile.objects.get_or_create(user=user)
-    prepare_profile_edit(profile)
+    previous = user.credentials.filter(kind=kind).first()
+    if previous and previous.status == "approved":
+        raise PermissionDenied("مدرک تأییدشده قابل جایگزینی نیست.")
+    replacing_rejected = previous is not None and previous.status == "rejected"
+    if not replacing_rejected:
+        prepare_profile_edit(profile)
     if profile.license_number and kind not in LICENSE_CREDENTIALS:
         raise ValidationError("عکس گواهینامه یا سلفی با گواهینامه را انتخاب کنید.")
+    identity_pair = next((pair for pair in IDENTITY_PAIRS if kind in pair), None)
+    if identity_pair is not None and not replacing_rejected:
+        uploaded = set(user.credentials.values_list("kind", flat=True))
+        if not identity_pair <= uploaded and any(pair <= uploaded for pair in IDENTITY_PAIRS):
+            raise ValidationError("پس از بارگذاری هر دو تصویر، تغییر نوع مدرک ممکن نیست.")
     if len(request.FILES.getlist("file")) != 1:
         raise ValidationError("برای هر بخش یک تصویر انتخاب کنید.")
     raw_file = request.FILES["file"]
@@ -273,7 +283,6 @@ def credential_upload(request):
         if profile.license_number or kind == "license_selfie"
         else validate_upload(raw_file)
     )
-    previous = user.credentials.filter(kind=kind).first()
     doc, _ = DriverCredential.objects.update_or_create(
         driver=user,
         kind=kind,
@@ -282,11 +291,16 @@ def credential_upload(request):
             "original_name": file.name[:180],
             "status": "pending",
             "note": "",
+            "uploaded_at": timezone.now(),
         },
     )
     if previous and previous.file.name != doc.file.name:
         transaction.on_commit(lambda: previous.file.delete(save=False))
-    invalidate(user, profile)
+    if not replacing_rejected:
+        invalidate(user, profile)
+    elif profile.status == "submitted":
+        profile.submitted_at = timezone.now()
+        profile.save(update_fields=["submitted_at", "updated_at"])
     audit(user, "credential.upload", doc)
     return Response(credential_data(doc), status=201)
 
@@ -383,7 +397,11 @@ def onboarding_submit(request):
     p = get_object_or_404(DriverProfile, user=user)
     if p.status == "submitted":
         return Response(profile_data(user))
-    prepare_profile_edit(p)
+    if p.status == "rejected":
+        if user.credentials.filter(status="rejected").exists() or not user.credentials.filter(status="pending").exists():
+            raise ValidationError("ابتدا مدارک ردشده را جایگزین کنید.")
+    else:
+        prepare_profile_edit(p)
     validate_driver_dossier_details(user, p)
     valid_uploads = user.credentials.exclude(status="rejected").values_list("kind", flat=True)
     if missing_credentials(valid_uploads, p):
@@ -394,6 +412,7 @@ def onboarding_submit(request):
         raise ValidationError("مدارک منقضی شده‌اند.")
     validate_driver_national_id_claim(p)
     p.status = "submitted"
+    p.first_seen_at = None
     p.submitted_at = timezone.now()
     p.save()
     audit(user, "driver.submit", p)
@@ -642,7 +661,7 @@ class AddressViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         return (
-            SavedAddress.objects.filter(user=self.request.user)
+            SavedAddress.objects.filter(user=self.request.user).order_by("pk")
             if self.request.user.is_authenticated
             else SavedAddress.objects.none()
         )

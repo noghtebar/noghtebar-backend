@@ -133,6 +133,15 @@ class Vehicle(models.Model):
         return self.plate
 
 
+class DraftPhoto(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(User, on_delete=models.CASCADE)
+    purpose = models.CharField(max_length=16)
+    name = models.CharField(max_length=180)
+    content = models.BinaryField()
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+
 def tracking_code():
     return "AL-" + uuid.uuid4().hex[:10].upper()
 
@@ -201,6 +210,7 @@ class Shipment(models.Model):
         max_length=1000, blank=True, verbose_name="نشانی مقصد"
     )
     recipient_name = models.CharField(max_length=100, verbose_name="نام گیرنده")
+    recipient_is_self = models.BooleanField(null=True, blank=True, verbose_name="گیرنده صاحب بار است")
     recipient_phone = models.CharField(
         max_length=11,
         validators=[RegexValidator(MOBILE_PATTERN)],
@@ -539,6 +549,10 @@ class Document(models.Model):
     file = models.FileField(upload_to=document_path, verbose_name="فایل")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="زمان ثبت")
 
+    @property
+    def is_image(self):
+        return self.file.name.lower().endswith((".jpg", ".jpeg", ".png"))
+
     class Meta:
         verbose_name = "سند بار"
         verbose_name_plural = "اسناد بار"
@@ -798,6 +812,7 @@ class OwnerIdentity(models.Model):
     )
     note = models.CharField(max_length=500, blank=True, verbose_name="یادداشت بررسی")
     first_seen_at = models.DateTimeField(null=True, blank=True, editable=False)
+    submitted_at = models.DateTimeField(null=True, blank=True, editable=False, verbose_name="زمان ارسال پرونده")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="آخرین تغییر")
 
     class Meta:

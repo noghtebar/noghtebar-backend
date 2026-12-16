@@ -93,6 +93,46 @@ class FreightTests(TestCase):
         self.assertTrue(Notification.objects.filter(shipment=s, user=s.owner).exists())
         self.assertTrue(AuditLog.objects.filter(action="shipment.pending").exists())
 
+    def test_draft_photos_bind_to_their_owner_and_purpose(self):
+        image = b"\x89PNG\r\n\x1a\n" + b"image"
+
+        def upload(path, name):
+            return self.client.post(path, {"file": SimpleUploadedFile(name, image)}, format="multipart")
+
+        base = "/api/draft-photos/shipment/"
+        staged = upload(base, "draft.png")
+        self.assertEqual(staged.status_code, 201, staged.data)
+        token = staged.data["id"]
+        self.client.force_authenticate(self.other)
+        self.assertEqual(upload(f"{base}{token}/", "other.png").status_code, 404)
+        self.as_role("owner")
+        replaced = upload(f"{base}{token}/", "replacement.png")
+        self.assertEqual(replaced.status_code, 201, replaced.data)
+        self.assertEqual(replaced.data["id"], token)
+        bad = self.post("complaints/", {
+            "type": "other", "description": "شرح آزمایشی شکایت", "photo_tokens": [token],
+        })
+        self.assertEqual(bad.status_code, 400, bad.data)
+        with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            created = self.post("shipments/", {**self.payload(), "photo_tokens": [token]})
+            self.assertEqual(created.status_code, 201, created.data)
+            self.assertEqual(Document.objects.get(shipment_id=created.data["id"]).name, "replacement.png")
+            repeated = self.post("shipments/", {**self.payload(), "photo_tokens": [token]})
+            self.assertEqual(repeated.status_code, 400, repeated.data)
+
+    def test_owner_route_history_and_recipient_choice_are_private(self):
+        response = self.post("shipments/", self.payload(recipient_is_self=False))
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["recipient_is_self"], False)
+        self.shipment()
+        history = self.client.get("/api/shipments/recent-places/")
+        self.assertEqual(history.status_code, 200, history.data)
+        self.assertEqual(history.data["origin"], [{"name": "تهران", "province": ""}])
+        self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get("/api/shipments/recent-places/").data["origin"], [])
+        self.as_role("driver")
+        self.assertEqual(self.client.get("/api/shipments/recent-places/").status_code, 403)
+
     def test_phone_only_owner_can_browse_but_cannot_create_until_approved(self):
         self.client.force_authenticate(self.other)
         for path in ("dashboard/", "shipments/", "invoices/", "tickets/", "notifications/", "addresses/", "owner-identity/"):
@@ -538,6 +578,44 @@ class FreightTests(TestCase):
             )
             self.assertEqual(r.status_code, 400)
 
+    def test_owner_can_replace_and_delete_each_shipment_photo(self):
+        def image(name, color):
+            output = BytesIO()
+            Image.new("RGB", (2, 2), color).save(output, "PNG")
+            return SimpleUploadedFile(name, output.getvalue(), content_type="image/png")
+
+        with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            shipment = self.shipment()
+            endpoint = f"/api/shipments/{shipment.pk}/documents/"
+            first = self.client.post(endpoint, {"file": image("first.png", "red")}, format="multipart")
+            second = self.client.post(endpoint, {"file": image("second.png", "blue")}, format="multipart")
+            self.assertEqual((first.status_code, second.status_code), (201, 201))
+            self.assertNotEqual(first.data["id"], second.data["id"])
+            path = f'/api/documents/{first.data["id"]}/photo/'
+            preview = self.client.get(first.data["url"] + "&preview=1")
+            self.assertEqual(preview["Content-Type"], "image/png")
+            self.assertIn("inline", preview["Content-Disposition"])
+            preview.close()
+
+            self.client.force_authenticate(self.other)
+            self.assertEqual(self.client.delete(path).status_code, 404)
+            self.as_role("driver")
+            self.assertEqual(self.client.delete(path).status_code, 403)
+            self.as_role("owner")
+            self.assertEqual(self.client.patch(
+                path, {"file": SimpleUploadedFile("receipt.pdf", b"%PDF-1.4")}, format="multipart",
+            ).status_code, 400)
+            old_file = Document.objects.get(pk=first.data["id"]).file
+            with self.captureOnCommitCallbacks(execute=True):
+                replaced = self.client.patch(path, {"file": image("new.png", "green")}, format="multipart")
+            self.assertEqual(replaced.status_code, 200, replaced.data)
+            self.assertEqual(replaced.data["id"], first.data["id"])
+            self.assertNotEqual(replaced.data["url"], first.data["url"])
+            self.assertFalse(old_file.storage.exists(old_file.name))
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertEqual(self.client.delete(path).status_code, 204)
+            self.assertEqual(list(shipment.documents.values_list("name", flat=True)), ["second.png"])
+
     def test_market_driver_cannot_upload(self):
         s = self.shipment(status="approved")
         self.as_role("driver")
@@ -679,6 +757,42 @@ class FreightTests(TestCase):
             "operations/",
         ]:
             self.assertIn(self.client.get("/api/" + path).status_code, [401, 403])
+
+    def test_owner_can_replace_and_delete_only_their_pending_complaint_photos(self):
+        def image(name, color):
+            output = BytesIO()
+            Image.new("RGB", (2, 2), color).save(output, "PNG")
+            return SimpleUploadedFile(name, output.getvalue(), content_type="image/png")
+
+        with tempfile.TemporaryDirectory() as media, override_settings(MEDIA_ROOT=media):
+            complaint = Complaint.objects.create(
+                user=self.users["owner"], type="other", description="Complaint photo test",
+            )
+            endpoint = f"/api/complaints/{complaint.pk}/photos/"
+            first = self.client.post(endpoint, {"file": image("first.png", "red")}, format="multipart")
+            second = self.client.post(endpoint, {"file": image("second.png", "blue")}, format="multipart")
+            self.assertEqual((first.status_code, second.status_code), (201, 201))
+            path = f'/api/complaint-photos/{first.data["id"]}/'
+            self.client.force_authenticate(self.other)
+            self.assertEqual(self.client.delete(path).status_code, 404)
+            self.as_role("owner")
+            with self.captureOnCommitCallbacks(execute=True):
+                replaced = self.client.patch(path, {"file": image("new.png", "green")}, format="multipart")
+            self.assertEqual(replaced.status_code, 200, replaced.data)
+            self.assertEqual(replaced.data["id"], first.data["id"])
+            self.assertNotEqual(replaced.data["url"], first.data["url"])
+            preview = self.client.get(replaced.data["url"] + "&preview=1")
+            self.assertIn("inline", preview["Content-Disposition"])
+            preview.close()
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertEqual(self.client.delete(path).status_code, 204)
+            self.assertEqual(list(complaint.photos.values_list("pk", flat=True)), [second.data["id"]])
+            Complaint.objects.filter(pk=complaint.pk).update(status=Complaint.Status.REVIEWED)
+            second_path = f'/api/complaint-photos/{second.data["id"]}/'
+            self.assertEqual(self.client.delete(second_path).status_code, 403)
+            self.assertEqual(self.client.patch(
+                second_path, {"file": image("blocked.png", "green")}, format="multipart",
+            ).status_code, 403)
 
     def test_owner_cargo_details_complaint_and_rating(self):
         r = self.post(

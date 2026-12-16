@@ -15,9 +15,12 @@ from .input_validation import (
     normalize_digits,
     postal_code_ok,
 )
-from .services import dossier_locked, driver_market_enabled, owner_block_message
+from .services import dossier_locked, driver_market_enabled, owner_block_message, versioned_file_url
 from .places import TEHRAN_ZONES, haversine, lookup
-from .vehicle_matching import TRACTOR_KINDS, TRAILER_LABELS, TRAILER_VARIANTS
+from .vehicle_matching import (
+    DISCONTINUED_TRAILERS, TRACTOR_ALIASES, TRACTOR_KINDS, TRAILER_ALIASES,
+    TRAILER_LABELS, TRAILER_VARIANTS, resolve,
+)
 
 
 class LocalizedInputSerializer(serializers.ModelSerializer):
@@ -136,6 +139,21 @@ class UserSerializer(LocalizedInputSerializer):
 class VehicleSerializer(LocalizedInputSerializer):
     digit_fields = ("license_number", "smart_card_number", "plate")
 
+    def validate(self, data):
+        request = self.context.get("request")
+        if not request or request.user.role != "driver":
+            return data
+        old_tractor = getattr(self.instance, "tractor_type", "")
+        old_trailer = getattr(self.instance, "trailer_type", "")
+        tractor = resolve(data.get("tractor_type", old_tractor), TRACTOR_ALIASES)
+        trailer = resolve(data.get("trailer_type", old_trailer), TRAILER_ALIASES)
+        changed = (tractor, trailer) != (
+            resolve(old_tractor, TRACTOR_ALIASES), resolve(old_trailer, TRAILER_ALIASES)
+        )
+        if changed and trailer in DISCONTINUED_TRAILERS:
+            raise serializers.ValidationError({"trailer_type": "این نوع گاری دیگر قابل انتخاب نیست."})
+        return data
+
     def validate_license_number(self, value):
         # Older vehicle-only records can have a document reference instead of a driver licence.
         if value != getattr(self.instance, "license_number", None) and (
@@ -167,6 +185,14 @@ class OfferSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "driver", "created_at"]
 
 
+def delivery_photo_data(photo):
+    return {
+        "id": photo.pk,
+        "name": photo.file.name.rsplit("/", 1)[-1],
+        "url": versioned_file_url(f"/api/delivery-photos/{photo.pk}/", photo.file),
+    }
+
+
 class InspectionSerializer(serializers.ModelSerializer):
     inspector_name = serializers.CharField(
         source="inspector.get_full_name", read_only=True
@@ -179,6 +205,7 @@ class InspectionSerializer(serializers.ModelSerializer):
                 "id": photo.id,
                 "kind": photo.kind,
                 "url": f"/api/inspection-photos/{photo.id}/download/",
+                "preview_url": versioned_file_url(f"/api/inspection-photos/{photo.id}/download/", photo.file),
             }
             for photo in obj.photos.all()
         ]
@@ -220,13 +247,14 @@ class InspectionSerializer(serializers.ModelSerializer):
 
 class DocumentSerializer(serializers.ModelSerializer):
     url = serializers.SerializerMethodField()
+    is_image = serializers.BooleanField(read_only=True)
 
     def get_url(self, obj) -> str:
-        return f"/api/documents/{obj.id}/download/"
+        return versioned_file_url(f"/api/documents/{obj.id}/download/", obj.file)
 
     class Meta:
         model = Document
-        fields = ["id", "name", "url", "created_at"]
+        fields = ["id", "name", "url", "created_at", "uploaded_by", "is_image"]
 
 
 class LocationSerializer(serializers.ModelSerializer):
@@ -275,7 +303,7 @@ class ShipmentSerializer(LocalizedInputSerializer):
     inspections = InspectionSerializer(many=True, read_only=True)
     documents = DocumentSerializer(many=True, read_only=True)
     locations = serializers.SerializerMethodField()
-    recipient_is_self = serializers.BooleanField(write_only=True, required=False)
+    recipient_is_self = serializers.BooleanField(required=False, allow_null=True)
     trailer_variants = serializers.ListField(
         child=serializers.ChoiceField(choices=list(TRAILER_LABELS)),
         required=False,
@@ -327,12 +355,15 @@ class ShipmentSerializer(LocalizedInputSerializer):
             "verified": bool(proof and proof.verified),
             "exception_reason": (proof.exception_reason if proof else ""),
         }
+        if user.role == "driver" and user.id == obj.driver_id and getattr(self.context.get("view"), "action", None) == "retrieve":
+            data["pod"]["photos"] = [delivery_photo_data(photo) for photo in obj.delivery_photos.order_by("pk")]
         data["destination_locked"] = False
         if user.role == "driver" and obj.driver_id != user.id:
             for key in [
                 "origin_address",
                 "destination_address",
                 "recipient_name",
+                "recipient_is_self",
                 "recipient_phone",
                 "owner_name",
                 "events",
@@ -480,6 +511,13 @@ class ShipmentSerializer(LocalizedInputSerializer):
                 entered = data.get(field)
                 if entered and entered != getattr(self.instance, field, None) and not validator(entered):
                     raise serializers.ValidationError({field: message})
+        if self_recipient is not None:
+            data["recipient_is_self"] = self_recipient
+        elif self.instance and any(
+            field in data and data[field] != getattr(self.instance, field)
+            for field in ("recipient_name", "recipient_phone", "recipient_national_id")
+        ):
+            data["recipient_is_self"] = None
         if not tractor:
             if data.get("trailer_variants"):
                 raise serializers.ValidationError({"tractor_type": "نوع کشنده را انتخاب کنید."})
@@ -488,6 +526,9 @@ class ShipmentSerializer(LocalizedInputSerializer):
         variants = value("trailer_variants") or []
         if tractor not in TRACTOR_KINDS or not variants or not set(variants) <= TRAILER_VARIANTS[tractor]:
             raise serializers.ValidationError({"trailer_variants": "نوع گاری با کشندهٔ انتخاب‌شده سازگار نیست."})
+        legacy = self.instance.trailer_variants if self.instance and self.instance.tractor_type == tractor else []
+        if (set(variants) - set(legacy or [])) & DISCONTINUED_TRAILERS:
+            raise serializers.ValidationError({"trailer_variants": "این نوع گاری دیگر قابل انتخاب نیست."})
         if "vehicle_type" in data or "tractor_type" in data:
             data["vehicle_type"] = TRACTOR_KINDS[tractor]
         if "tractor_type" in data or "trailer_variants" in data:
@@ -660,7 +701,7 @@ class ComplaintPhotoSerializer(serializers.ModelSerializer):
     url = serializers.SerializerMethodField()
 
     def get_url(self, obj) -> str:
-        return f"/api/complaint-photos/{obj.id}/download/"
+        return versioned_file_url(f"/api/complaint-photos/{obj.id}/download/", obj.file)
 
     class Meta:
         model = ComplaintPhoto
@@ -734,7 +775,7 @@ class OwnerKycFileSerializer(serializers.ModelSerializer):
     url = serializers.SerializerMethodField()
 
     def get_url(self, obj) -> str:
-        return f"/api/owner-kyc/{obj.id}/download/"
+        return versioned_file_url(f"/api/owner-kyc/{obj.id}/download/", obj.file)
 
     class Meta:
         model = OwnerKycFile
@@ -745,9 +786,16 @@ class OwnerIdentitySerializer(serializers.ModelSerializer):
     files = OwnerKycFileSerializer(many=True, read_only=True)
     user_name = serializers.CharField(source="user.get_full_name", read_only=True)
     editable = serializers.SerializerMethodField()
+    replacement_ready = serializers.SerializerMethodField()
 
     def get_editable(self, obj) -> bool:
         return not dossier_locked(obj)
+
+    def get_replacement_ready(self, obj) -> bool:
+        return obj.status == "rejected" and AuditLog.objects.filter(
+            actor_id=obj.user_id, action="owner_identity.replace_photo",
+            object_id=str(obj.pk), created_at__gte=obj.updated_at,
+        ).exists()
 
     class Meta:
         model = OwnerIdentity
@@ -759,6 +807,7 @@ class OwnerIdentitySerializer(serializers.ModelSerializer):
             "updated_at",
             "user_name",
             "editable",
+            "replacement_ready",
             "files",
         ]
         read_only_fields = ["id", "status", "note", "updated_at"]

@@ -6,7 +6,8 @@ from django.core.management.base import BaseCommand
 from django.db import close_old_connections
 from django.utils import timezone
 
-from logistics.models import RealtimeEvent
+from logistics.draft_photos import draft_photo_deadline
+from logistics.models import DraftPhoto, RealtimeEvent
 from logistics.realtime import deliver
 from logistics.push import deliver_push
 
@@ -47,7 +48,11 @@ class Command(BaseCommand):
         parser.add_argument("--push", action="store_true")
 
     def handle(self, *args, **options):
+        next_cleanup = 0
         while True:
             close_old_connections()
+            if not options["push"] and time.monotonic() >= next_cleanup:
+                DraftPhoto.objects.filter(created_at__lt=draft_photo_deadline()).delete()
+                next_cleanup = time.monotonic() + 3600
             drain(push=options["push"])
             time.sleep(0.5)

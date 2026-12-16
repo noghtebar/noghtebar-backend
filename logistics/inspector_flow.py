@@ -175,7 +175,7 @@ def _open_inspection(shipment, user, stage):
 
 
 @transaction.atomic
-def save_inspection_photo(user, shipment_id, uploaded, kind):
+def save_inspection_photo(user, shipment_id, uploaded, kind, photo_id=None):
     shipment = _inspector_shipment(user, shipment_id)
     if kind not in PHOTO_KINDS:
         raise ValidationError("نوع عکس بازرسی معتبر نیست.")
@@ -189,7 +189,14 @@ def save_inspection_photo(user, shipment_id, uploaded, kind):
     if status not in INSPECTION_STATUSES[stage]:
         raise ValidationError("وضعیت بار با مرحله بازرسی مطابقت ندارد.")
     report = _open_inspection(shipment, user, stage)
-    photo = InspectionPhoto.objects.create(inspection=report, kind=kind, file=uploaded)
+    if photo_id is None:
+        photo = InspectionPhoto.objects.create(inspection=report, kind=kind, file=uploaded)
+    else:
+        photo = get_object_or_404(report.photos, pk=photo_id, kind=kind)
+        previous = photo.file
+        photo.file = uploaded
+        photo.save(update_fields=["file"])
+        transaction.on_commit(lambda: previous.delete(save=False))
     audit(user, "inspection.photo", photo, {"kind": kind})
     return report
 

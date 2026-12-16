@@ -12,6 +12,7 @@ from django.contrib.auth.hashers import make_password
 from django.core.signing import Signer, BadSignature
 from django.db import transaction
 from django.db.models import Q
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied, Throttled, ValidationError
 
@@ -276,13 +277,21 @@ def request_delivery_code(user, shipment_id):
 
 
 @transaction.atomic
-def add_delivery_photo(user, shipment_id, uploaded):
+def add_delivery_photo(user, shipment_id, uploaded, photo_id=None):
     shipment = _driver_shipment(user, shipment_id)
     if shipment.status != "near_destination":
         raise ValidationError("عکس تحویل فقط نزدیک مقصد ثبت می‌شود.")
     from .operations import validate_upload
 
     uploaded = validate_upload(uploaded)
+    if photo_id is not None:
+        photo = get_object_or_404(shipment.delivery_photos, pk=photo_id, uploaded_by=user)
+        previous = photo.file
+        photo.file = uploaded
+        photo.created_at = timezone.now()
+        photo.save(update_fields=["file", "created_at"])
+        transaction.on_commit(lambda: previous.delete(save=False))
+        return photo
     if shipment.delivery_photos.count() >= 5:
         raise ValidationError("حداکثر ۵ عکس تحویل ثبت می‌شود.")
     return DeliveryPhoto.objects.create(

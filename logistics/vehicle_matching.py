@@ -20,6 +20,7 @@ TRAILER_VARIANTS = {
     "tandem_truck": TRUCK_VARIANTS,
     "trailer": set(TRAILER_LABELS) - (TRUCK_VARIANTS - {"dump", "refrigerated"}) - {"covered_big"},
 }
+DISCONTINUED_TRAILERS = {"refrigerated", "lowboy", "bogie"}
 HEIGHT_EXEMPT = {"open", "dump", "half_edge", "edged", "side_open"}
 # Standard capacities (tonnes) of the corresponding Old Project vehicle categories.
 STANDARD_CAPACITY = {"single_truck": 10, "tandem_truck": 15, "trailer": 27}

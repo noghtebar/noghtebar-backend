@@ -22,6 +22,8 @@ router.register("incidents", o.IncidentViewSet, basename="incidents")
 router.register("addresses", o.AddressViewSet, basename="addresses")
 router.register("owner-identity", v.OwnerIdentityViewSet, basename="owner-identity")
 urlpatterns = [
+    path("api/draft-photos/<str:purpose>/", v.draft_photo, name="draft-photo"),
+    path("api/draft-photos/<str:purpose>/<uuid:token>/", v.draft_photo),
     path("api/push/subscriptions/", push_subscriptions),
     path("api/security/status/", s.security_status),
     path("api/security/mfa/setup/", s.mfa_setup),
@@ -53,6 +55,7 @@ urlpatterns = [
     path("api/inspectors/", v.inspectors),
     path("api/inspectors/<int:pk>/", v.inspector_detail),
     path("api/inspections/<int:pk>/decision/", v.inspection_decision),
+    path("api/delivery-photos/<int:pk>/", v.delivery_photo_download),
     path(
         "api/inspection-photos/<int:pk>/download/",
         v.inspection_photo_download,
@@ -68,11 +71,13 @@ urlpatterns = [
     path("api/team/", v.team),
     path("api/team/<int:pk>/verify/", v.verify_user),
     path("api/documents/<int:pk>/download/", v.download, name="shipment-document-download"),
+    path("api/documents/<int:pk>/photo/", v.manage_shipment_photo, name="shipment-photo-manage"),
     path(
         "api/complaint-photos/<int:pk>/download/",
         v.complaint_photo,
         name="complaint-photo-download",
     ),
+    path("api/complaint-photos/<int:pk>/", v.manage_complaint_photo, name="complaint-photo-manage"),
     path("api/owner-kyc/<int:pk>/download/", v.owner_kyc_download, name="owner-kyc-download"),
     path("api/tracking/", v.track),
     path("api/contact/", v.ContactView.as_view()),

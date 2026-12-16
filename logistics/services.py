@@ -1,5 +1,6 @@
 import secrets
 from datetime import timedelta
+from hashlib import sha256
 from math import asin, cos, radians, sin, sqrt
 from django.db import transaction
 from django.utils import timezone
@@ -30,6 +31,11 @@ def audit(user, action, obj, detail=None):
 
 def dossier_locked(case):
     return bool(case and (case.first_seen_at or case.status in ("approved", "rejected")))
+
+
+def versioned_file_url(path, file):
+    version = sha256(file.name.encode()).hexdigest()[:16]
+    return f"{path}?v={version}"
 
 
 DOSSIER_LOCKED_MESSAGE = "ویرایش پرونده بسته است. برای اصلاح اطلاعات از مرکز پشتیبانی پیام بفرستید."

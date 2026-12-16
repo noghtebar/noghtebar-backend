@@ -351,8 +351,10 @@ class OperationsTests(TestCase):
             {
                 "kind": "truck",
                 "plate": "SECOND-TEST",
+                "tractor_type": "single_truck",
+                "trailer_type": "open",
                 "capacity": 10,
-                "license_number": "OTHER",
+                "license_number": "1234567890",
                 "available": True,
             },
             format="json",
@@ -398,7 +400,7 @@ class OperationsTests(TestCase):
                 "kind": "truck",
                 "plate": "TEST",
                 "capacity": 10,
-                "license_number": "TEST-LICENSE",
+                "license_number": "0123456789",
                 "available": False,
             },
             format="json",
@@ -527,7 +529,9 @@ class OperationsTests(TestCase):
                 "kind": "truck",
                 "plate": "TEST",
                 "capacity": 10,
-                "license_number": "TEST-LICENSE",
+                "license_number": "0123456789",
+                "tractor_type": "single_truck",
+                "trailer_type": "open",
                 "available": True,
             },
             format="json",
@@ -657,7 +661,7 @@ class OperationsTests(TestCase):
                 "kind": "truck",
                 "plate": "NEW",
                 "capacity": 10,
-                "license_number": "TEST",
+                "license_number": "0123456789",
                 "available": True,
             },
             format="json",
@@ -747,6 +751,44 @@ class OperationsTests(TestCase):
         self.assertEqual(self.owner.first_name, "Updated")
         self.client.force_authenticate(self.owner)
         self.assertEqual(self.client.patch("/api/auth/me/", {"first_name": "Applicant"}, format="json").status_code, 403)
+
+    def test_legacy_driver_saves_identity_license_then_classifies_existing_vehicle(self):
+        profile = DriverProfile.objects.create(user=self.driver)
+        vehicle = Vehicle.objects.create(
+            driver=self.driver, kind="truck", plate="12ب34567", capacity=12,
+            license_number="OLD-VEHICLE-REFERENCE",
+        )
+        data = {
+            "kind": vehicle.kind, "plate": vehicle.plate, "capacity": "12.00",
+            "tractor_type": "single_truck", "trailer_type": "open",
+            "smart_card_number": "1234567", "license_number": vehicle.license_number,
+        }
+
+        incomplete = self.client.put("/api/vehicle/", data, format="json")
+        self.assertEqual(incomplete.status_code, 400, incomplete.data)
+        self.assertIn("license_number", incomplete.data)
+
+        invalid_identity = self.put_profile(license_number="12345")
+        self.assertEqual(invalid_identity.status_code, 400, invalid_identity.data)
+        identity = self.put_profile(
+            first_name="علی", last_name="احمدی", license_number="۰۱۲۳۴۵۶۷۸۹",
+        )
+        self.assertEqual(identity.status_code, 200, identity.data)
+        profile.refresh_from_db()
+        self.assertEqual(profile.license_number, "0123456789")
+
+        mismatched = self.client.put(
+            "/api/vehicle/", {**data, "license_number": "9876543210"}, format="json",
+        )
+        self.assertEqual(mismatched.status_code, 400, mismatched.data)
+        saved = self.client.put(
+            "/api/vehicle/", {**data, "license_number": profile.license_number}, format="json",
+        )
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.assertEqual(saved.data["id"], vehicle.pk)
+        vehicle.refresh_from_db()
+        self.assertEqual(vehicle.license_number, profile.license_number)
+        self.assertEqual((vehicle.tractor_type, vehicle.trailer_type), ("single_truck", "open"))
 
     def test_driver_identity_and_license_photos_are_enough_for_approval(self):
         response = self.client.patch(

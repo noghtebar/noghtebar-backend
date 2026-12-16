@@ -13,6 +13,8 @@ from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.debug import sensitive_post_parameters
 
+from .admin_localization import LocalizedAdminColumns
+from .review_order import APPROVED_ACCOUNT, account_review_order
 from .input_validation import (
     NATIONAL_ID_ERROR,
     POSTAL_CODE_ERROR,
@@ -186,7 +188,7 @@ def reopen_identity_review(user, fields):
     return False
 
 
-class AlamutUserAdmin(UserAdmin):
+class AlamutUserAdmin(LocalizedAdminColumns, UserAdmin):
     form = ProfileForm
     change_form_template = "admin/alamut_user_profile.html"
     list_display = (
@@ -206,6 +208,11 @@ class AlamutUserAdmin(UserAdmin):
     search_help_text = "نام، نام کاربری، موبایل، ایمیل یا شرکت"
     list_per_page = 50
     ordering = ("-date_joined", "-pk")
+
+    def get_ordering(self, request):
+        if getattr(request.resolver_match, "url_name", None) == "logistics_user_changelist":
+            return account_review_order("-date_joined")
+        return super().get_ordering(request)
     actions = None
 
     add_fieldsets = UserAdmin.add_fieldsets + (
@@ -327,12 +334,7 @@ class AlamutUserAdmin(UserAdmin):
         return queryset.annotate(
             review_state=Case(
                 When(
-                    owner & Q(owner_identity__status=OwnerIdentity.Status.APPROVED)
-                    | driver & Q(driver_profile__status="approved", verified=True)
-                    | Q(
-                        role__in=(User.Role.INSPECTOR, User.Role.OPERATOR),
-                        verified=True,
-                    ),
+                    APPROVED_ACCOUNT,
                     then=Value("approved"),
                 ),
                 When(

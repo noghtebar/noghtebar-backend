@@ -1,8 +1,11 @@
 from django import forms
+from django.core.files.base import ContentFile
 from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError as SerializerError
+from .draft_photos import draft_photo_records
+from .admin_vehicle import localize_vehicle_fields
 
 from .models import DriverCredential, DriverProfile, OwnerIdentity, OwnerKycFile, Ticket, User, Vehicle
 from .operations import (
@@ -55,7 +58,9 @@ class DossierCorrectionForm(forms.Form):
                 self.fields[key] = field
                 self.initial[key] = getattr(instance, name)
                 if isinstance(field, forms.DateField):
-                    field.widget = forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"})
+                    field.widget = forms.DateInput(format="%Y-%m-%d", attrs={"class": "vDateField"})
+        if self.vehicle:
+            localize_vehicle_fields(self.fields, self.vehicle, "vehicle_")
         if self.driver:
             kinds = required_credentials(case) | set(case.user.credentials.values_list("kind", flat=True))
             if not case.license_number:
@@ -66,9 +71,13 @@ class DossierCorrectionForm(forms.Form):
             self.initial["id_type"] = case.id_type
             self.uploads = dict(OwnerKycFile.Slot.choices)
         for kind, label in self.uploads.items():
+            token_field = f"upload_{kind}"
+            self.fields[token_field] = forms.UUIDField(required=False, widget=forms.HiddenInput)
             self.fields[f"file_{kind}"] = forms.FileField(
                 label=f"جایگزینی تصویر {label}", required=False,
-                widget=forms.ClearableFileInput(attrs={"accept": "image/jpeg,image/png"}),
+                widget=forms.ClearableFileInput(attrs={
+                    "accept": "image/jpeg,image/png", "data-draft-photo": token_field,
+                }),
             )
 
     def correction_values(self, prefix, names):
@@ -90,6 +99,13 @@ class DossierCorrectionForm(forms.Form):
 
         payloads = {prefix: self.correction_values(prefix, names) for prefix, _, names in self.groups}
         uploads = {kind: self.cleaned_data[f"file_{kind}"] for kind in self.uploads if self.cleaned_data[f"file_{kind}"]}
+        tokens = {kind: self.cleaned_data[f"upload_{kind}"] for kind in self.uploads if self.cleaned_data[f"upload_{kind}"]}
+        draft_records = draft_photo_records(reviewer, "dossier").filter(pk__in=tokens.values()).in_bulk() if tokens else {}
+        if len(draft_records) != len(tokens):
+            raise forms.ValidationError("مهلت یکی از تصاویر پایان یافته است. تصویر را دوباره انتخاب کنید.")
+        for kind, token in tokens.items():
+            photo = draft_records[token]
+            uploads[kind] = ContentFile(bytes(photo.content), name=photo.name)
         id_type_changed = not self.driver and case.id_type != self.cleaned_data["id_type"]
         if id_type_changed and set(uploads) != set(self.uploads):
             raise forms.ValidationError("برای تغییر نوع مدرک، تصویر مدرک و سلفی جدید را بارگذاری کنید.")
@@ -127,11 +143,14 @@ class DossierCorrectionForm(forms.Form):
             raise forms.ValidationError("اطلاعات هویتی و هر دو تصویر باید تکمیل شده باشند.")
         if uploads:
             self.replace_documents(case, user, uploads)
+        if draft_records:
+            draft_photo_records(reviewer, "dossier").filter(pk__in=draft_records).delete()
         if id_type_changed:
             case.id_type = self.cleaned_data["id_type"]
         if reopen:
             if isinstance(case, OwnerIdentity):
                 case.status = "pending"
+                case.submitted_at = timezone.now()
                 case.note = ""
             else:
                 case.status = "submitted"
@@ -142,6 +161,7 @@ class DossierCorrectionForm(forms.Form):
             case.first_seen_at = case.first_seen_at or timezone.now()
         elif not self.driver and case.status == "missing" and case.files.count() == 2 and owner_identity_fields_complete(user):
             case.status = "pending"
+            case.submitted_at = timezone.now()
         if self.driver and case.status == "submitted":
             case.submitted_at = timezone.now()
         case.save()

@@ -21,6 +21,7 @@ from .input_validation import LICENSE_NUMBER_ERROR, NATIONAL_ID_ERROR, digits_ok
 from .serializers import LocalizedInputSerializer
 from .services import DOSSIER_LOCKED_MESSAGE, audit, dossier_locked, mark_dossier_seen, notify, versioned_file_url
 from .permissions import RolePermission
+from .review_order import dossier_time
 
 LICENSE_CREDENTIALS = {"license", "license_selfie"}
 BASE_CREDENTIALS = {"license", "vehicle_card", "insurance"}
@@ -842,7 +843,7 @@ def control_room(request):
                 }
                 for p in DriverProfile.objects.select_related("user")
                 .filter(status__in=["submitted", "rejected"])
-                .order_by("-submitted_at")[:100]
+                .order_by(dossier_time(), "pk")[:100]
             ],
         }
     )

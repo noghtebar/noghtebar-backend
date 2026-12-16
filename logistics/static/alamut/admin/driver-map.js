@@ -1,10 +1,9 @@
-(() => {
+document.addEventListener("DOMContentLoaded", () => {
     const root = document.querySelector("[data-driver-map]");
     if (!root) return;
     const canvas = root.querySelector(".alamut-map-canvas");
     const message = root.querySelector(".alamut-map-message");
     const list = root.querySelector(".alamut-map-positions");
-    const date = new Intl.DateTimeFormat("fa-IR", {dateStyle: "medium", timeStyle: "short"});
     const digits = new Intl.NumberFormat("fa-IR");
     const leaflet = window.L;
     const map = leaflet?.map(canvas, {scrollWheelZoom: false}).setView([32.4, 53.7], 5);
@@ -37,9 +36,9 @@
             const title = document.createElement("strong");
             title.textContent = point.driver + " · " + point.code;
             const coords = document.createElement("bdi");
-            coords.textContent = location.join(", ");
+            coords.textContent = location.map((value) => digits.format(value)).join("، ");
             item.append(title, " · " + point.origin + " ← " + point.destination,
-                " · " + date.format(new Date(point.observed_at)),
+                " · " + (window.alamutFormatJalali?.(point.observed_at) || "—"),
                 " · دقت " + digits.format(point.accuracy) + " متر",
                 point.stale ? " · موقعیت قدیمی · " : " · به‌روز · ", coords);
             list.append(item);
@@ -97,4 +96,4 @@
         }
         window.setTimeout(refresh, 30000);
     }
-})();
+});

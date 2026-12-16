@@ -41,6 +41,7 @@ from .models import (
     User,
 )
 from .inspector_flow import can_assign_inspector, can_review_inspection, inspection_review_rows
+from .review_order import dossier_time
 from .realtime import notify_one
 from .services import TRANSITIONS, audit
 
@@ -514,7 +515,7 @@ class AlamutAdminSite(admin.AdminSite):
             else [],
             "queue": DriverProfile.objects.select_related("user").filter(
                 status="submitted"
-            )
+            ).order_by(dossier_time(), "pk")
             if not selected and "verification" in caps
             else [],
             "invoices": operations_for(Invoice.objects.select_related("shipment").order_by("-id"), selected)

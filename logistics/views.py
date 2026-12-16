@@ -28,6 +28,7 @@ from drf_spectacular.types import OpenApiTypes
 from .realtime import enqueue, notify_document_rejection, notify_one, notify_many
 from .operations import validate_identity_image
 from .draft_photos import PHOTO_LIMIT, consume_photos, draft_photo_deadline
+from .review_order import account_review_order, dossier_time, verification_order
 from .schema import *
 from .models import *
 from .serializers import *
@@ -1175,9 +1176,9 @@ def team(request):
     if request.user.role != "operator":
         raise PermissionDenied()
     users = (
-        User.objects.select_related("vehicle", "driver_profile")
+        User.objects.select_related("vehicle", "driver_profile", "owner_identity")
         .filter(is_active=True, role__in=["driver", "inspector", "owner"])
-        .order_by("role", "id")
+        .order_by(*account_review_order("role"))
     )
     return Response(UserSerializer(users, many=True).data)
 
@@ -1399,9 +1400,9 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return OwnerIdentity.objects.none()
-        qs = OwnerIdentity.objects.select_related("user").prefetch_related("files").order_by("-updated_at", "-pk")
+        qs = OwnerIdentity.objects.select_related("user").prefetch_related("files")
         if self.request.user.role == "operator" or self.request.user.is_superuser:
-            return qs
+            return qs.order_by(*verification_order(Q(status="approved"), dossier_time(), "-updated_at"))
         return qs.filter(user=self.request.user)
 
     def retrieve(self, request, *args, **kwargs):

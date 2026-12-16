@@ -104,6 +104,60 @@ class VehicleAdminTests(TestCase):
 
 
 class OperationsTests(TestCase):
+    def test_verification_lists_put_unapproved_cases_in_submission_order(self):
+        now = timezone.now()
+        oldest = now - timedelta(days=4)
+        newest = now - timedelta(days=1)
+        approved_driver = User.objects.create_user(
+            username="approved-driver", role="driver", phone="09120000141", verified=True,
+        )
+        newer_driver = User.objects.create_user(
+            username="newer-driver", role="driver", phone="09120000142",
+        )
+        approved_owner = User.objects.create_user(
+            username="approved-owner", role="owner", phone="09120000143",
+        )
+        driver_cases = [
+            DriverProfile.objects.create(user=self.driver, status="submitted", submitted_at=oldest),
+            DriverProfile.objects.create(user=newer_driver, status="submitted", submitted_at=newest),
+            DriverProfile.objects.create(user=approved_driver, status="approved", submitted_at=oldest),
+        ]
+        owner_cases = [
+            OwnerIdentity.objects.create(user=self.owner, status="rejected", submitted_at=oldest),
+            OwnerIdentity.objects.create(user=self.other, status="pending", submitted_at=newest),
+            OwnerIdentity.objects.create(user=approved_owner, status="approved", submitted_at=oldest),
+        ]
+        OwnerIdentity.objects.filter(pk=owner_cases[0].pk).update(updated_at=now)
+
+        self.operator.is_staff = True
+        self.operator.save(update_fields=["is_staff"])
+        admin_client = Client()
+        admin_client.force_login(self.operator)
+        for model, cases in (("driverprofile", driver_cases), ("owneridentity", owner_cases)):
+            with self.subTest(model=model):
+                page = admin_client.get(reverse(f"admin:logistics_{model}_changelist"))
+                self.assertEqual(list(page.context["cl"].result_list), cases)
+
+        self.client.force_authenticate(self.operator)
+        owner_results = self.client.get("/api/owner-identity/").data["results"]
+        self.assertEqual([row["id"] for row in owner_results], [case.pk for case in owner_cases])
+        driver_queue = self.client.get("/api/control-room/").data["driver_queue"]
+        self.assertEqual([row["id"] for row in driver_queue], [self.driver.pk, newer_driver.pk])
+
+        account_ids = {case.user_id for case in driver_cases + owner_cases}
+        team_ids = [row["id"] for row in self.client.get("/api/team/").data if row["id"] in account_ids]
+        self.assertCountEqual(team_ids[:2], [self.driver.pk, self.owner.pk])
+        self.assertCountEqual(team_ids[2:4], [newer_driver.pk, self.other.pk])
+        self.assertCountEqual(team_ids[4:], [approved_driver.pk, approved_owner.pk])
+
+        root = User.objects.create_superuser(username="review-admin", role="operator", phone="09120000144")
+        admin_client.force_login(root)
+        directory = admin_client.get(reverse("admin:logistics_user_changelist"))
+        user_ids = [user.pk for user in directory.context["cl"].result_list if user.pk in account_ids]
+        self.assertCountEqual(user_ids[:2], [self.driver.pk, self.owner.pk])
+        self.assertCountEqual(user_ids[2:4], [newer_driver.pk, self.other.pk])
+        self.assertCountEqual(user_ids[4:], [approved_driver.pk, approved_owner.pk])
+
     def test_admin_record_actions_are_available_beyond_the_recent_operations_list(self):
         self.operator.is_staff = True
         self.operator.save(update_fields=["is_staff"])

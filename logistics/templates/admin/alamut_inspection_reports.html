@@ -1,6 +1,8 @@
+{% load alamut_display %}
 {% for report, rows, can_review in inspection_reviews %}
 <section class="ops-row">
-  <h4>گزارش بازرسی {{ report.get_stage_display }}</h4>
+  <h4>بازرسی {{ report.get_stage_display }} محمولهٔ {{ report.shipment.title }} · <bdi>{{ report.shipment.code }}</bdi></h4>
+  <p>زمان ثبت {{ report.created_at|jalali_time }}</p>
   <p>متصدی {{ report.inspector }} · {% if can_review %}در انتظار تصمیم اپراتور{% else %}{{ report.get_decision_display }}{% endif %}</p>
   {% if report.decision_note %}<p>{{ report.decision_note }}</p>{% endif %}
   {% if can_review %}
@@ -17,14 +19,15 @@
       {% url 'inspection-photo-download' row.photo.pk as photo_url %}
       {% if row.preview %}
         <p><a href="{{ photo_url }}?preview=1"><img src="{{ photo_url }}?preview=1" alt="{{ row.label }}" loading="lazy" style="width:min(100%, 22rem);height:auto"></a></p>
+      {% else %}
+        <p><a href="{{ photo_url }}">دانلود {{ row.label }}</a></p>
       {% endif %}
-      <p><a href="{{ photo_url }}">دانلود {{ row.label }}</a></p>
     {% elif row.is_check %}
       <p>{% if row.value %}تأیید شده توسط متصدی{% else %}تأیید نشده توسط متصدی{% endif %}</p>
     {% elif row.key == 'field_discrepancies' %}
       <ul>{% for discrepancy in row.value %}<li>{{ discrepancy }}</li>{% endfor %}</ul>
     {% else %}
-      <p>{{ row.value|linebreaksbr }}</p>
+      <p>{{ row|inspection_value:report|linebreaksbr }}</p>
     {% endif %}
     {% if row.note %}<p>{{ row.note }}</p>{% endif %}
     {% if can_review %}

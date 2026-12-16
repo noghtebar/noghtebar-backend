@@ -1,4 +1,5 @@
 {% extends "admin/base_site.html" %}
+{% load alamut_display %}
 {% block breadcrumbs %}
 <nav class="breadcrumbs" aria-label="مسیر صفحه">
     <a href="{% url 'admin:index' %}">پیشخوان</a> ›
@@ -13,7 +14,7 @@
         <span class="alamut-status" data-status="{{ profile.status }}">{{ profile.get_status_display }}</span>
         <span>زمان پرونده
             {% with stamp=profile.submitted_at|default_if_none:profile.updated_at %}
-                <time data-jalali datetime="{{ stamp|date:'c' }}">{{ stamp }}</time>
+                {{ stamp|jalali_time }}
             {% endwith %}
         </span>
         {% if profile.reviewed_by %}<span>بررسی‌کننده: {{ profile.reviewed_by }}</span>{% endif %}
@@ -24,34 +25,34 @@
         <section class="alamut-card">
             <h2>مشخصات راننده</h2>
             {% include "admin/alamut_case_profile_photo.html" %}
-            <dl class="alamut-details">
-                <dt>نام و نام خانوادگی</dt><dd>{{ driver }}</dd>
-                <dt>شمارهٔ همراه</dt><dd><bdi>{{ driver.phone|default:"—" }}</bdi></dd>
-                {% if driver.email %}<dt>ایمیل</dt><dd><bdi>{{ driver.email }}</bdi></dd>{% endif %}
-                {% if driver.company %}<dt>شرکت</dt><dd>{{ driver.company }}</dd>{% endif %}
-                <dt>کد ملی</dt><dd><bdi>{{ profile.national_id|default:"—" }}</bdi></dd>
-                <dt>تاریخ تولد</dt><dd>{{ profile.birth_date|default_if_none:"—" }}</dd>
-                <dt>نام فرد تماس اضطراری</dt><dd>{{ profile.emergency_name|default:"—" }}</dd>
-                <dt>شمارهٔ تماس اضطراری</dt><dd><bdi>{{ profile.emergency_phone|default:"—" }}</bdi></dd>
-                <dt>نشانی</dt><dd>{{ profile.address|default:"—"|linebreaksbr }}</dd>
-            </dl>
+            <table class="alamut-details"><tbody>
+                <tr><th scope="row">نام و نام خانوادگی</th><td>{{ driver }}</td></tr>
+                <tr><th scope="row">شمارهٔ همراه</th><td><bdi>{{ driver.phone|default:"—" }}</bdi></td></tr>
+                {% if driver.email %}<tr><th scope="row">ایمیل</th><td><bdi>{{ driver.email }}</bdi></td></tr>{% endif %}
+                {% if driver.company %}<tr><th scope="row">شرکت</th><td>{{ driver.company }}</td></tr>{% endif %}
+                <tr><th scope="row">کد ملی</th><td><bdi>{{ profile.national_id|default:"—" }}</bdi></td></tr>
+                <tr><th scope="row">تاریخ تولد</th><td>{{ profile.birth_date|jalali_time }}</td></tr>
+                <tr><th scope="row">نام فرد تماس اضطراری</th><td>{{ profile.emergency_name|default:"—" }}</td></tr>
+                <tr><th scope="row">شمارهٔ تماس اضطراری</th><td><bdi>{{ profile.emergency_phone|default:"—" }}</bdi></td></tr>
+                <tr><th scope="row">نشانی</th><td>{{ profile.address|default:"—"|linebreaksbr }}</td></tr>
+            </tbody></table>
         </section>
         <section class="alamut-card">
             <h2>خودرو و اعتبار مدارک</h2>
-            <dl class="alamut-details">
-                <dt>نوع خودرو</dt><dd>{{ vehicle.get_kind_display|default:"—" }}</dd>
-                <dt>نوع کشنده</dt><dd>{{ vehicle.tractor_type|default:"—" }}</dd>
-                <dt>نوع گاری</dt><dd>{{ vehicle.trailer_type|default:"—" }}</dd>
-                <dt>شمارهٔ هوشمند</dt><dd><bdi>{{ vehicle.smart_card_number|default:"—" }}</bdi></dd>
-                <dt>پلاک</dt><dd><bdi>{{ vehicle.plate|default:"—" }}</bdi></dd>
-                <dt>ظرفیت (تن)</dt><dd>{{ vehicle.capacity|default_if_none:"—"|default:"—" }}</dd>
-                <dt>شمارهٔ گواهینامه</dt><dd><bdi>{% if profile.license_number %}{{ profile.license_number }}{% else %}{{ vehicle.license_number|default:"—" }}{% endif %}</bdi></dd>
-                <dt>پایان اعتبار گواهینامه</dt><dd>{{ profile.license_expiry|default_if_none:"—" }}</dd>
-                <dt>پایان اعتبار بیمه‌نامه</dt><dd>{{ profile.insurance_expiry|default_if_none:"—" }}</dd>
+            <table class="alamut-details"><tbody>
+                <tr><th scope="row">نوع خودرو</th><td>{{ vehicle.get_kind_display|default:"—" }}</td></tr>
+                <tr><th scope="row">نوع کشنده</th><td>{{ vehicle.tractor_type|tractor_label }}</td></tr>
+                <tr><th scope="row">نوع گاری</th><td>{{ vehicle.trailer_type|trailer_label }}</td></tr>
+                <tr><th scope="row">شمارهٔ هوشمند</th><td><bdi>{{ vehicle.smart_card_number|default:"—" }}</bdi></td></tr>
+                <tr><th scope="row">پلاک</th><td><bdi>{{ vehicle.plate|default:"—" }}</bdi></td></tr>
+                <tr><th scope="row">ظرفیت</th><td>{% if vehicle %}{{ vehicle.capacity|quantity_label:"تن" }}{% else %}—{% endif %}</td></tr>
+                <tr><th scope="row">شمارهٔ گواهینامه</th><td><bdi>{% if profile.license_number %}{{ profile.license_number }}{% else %}{{ vehicle.license_number|default:"—" }}{% endif %}</bdi></td></tr>
+                <tr><th scope="row">پایان اعتبار گواهینامه</th><td>{{ profile.license_expiry|jalali_time }}</td></tr>
+                <tr><th scope="row">پایان اعتبار بیمه‌نامه</th><td>{{ profile.insurance_expiry|jalali_time }}</td></tr>
                 {% for label, value in vehicle_specs %}
-                <dt>{{ label }}</dt><dd>{{ value }}</dd>
+                <tr><th scope="row">{{ label }}</th><td>{{ value }}</td></tr>
                 {% endfor %}
-            </dl>
+            </tbody></table>
         </section>
     </div>
     <form method="post">
@@ -62,17 +63,25 @@
             {% for group in document_groups %}
             <section class="alamut-document-group" aria-labelledby="driver-{{ group.id }}-title">
                 <h3 id="driver-{{ group.id }}-title">{{ group.title }}</h3>
+                {% if group.items %}
+                <div class="alamut-table-wrap">
+                <table class="alamut-details alamut-documents">
+                    <thead><tr><th scope="col">مدرک و وضعیت</th>
+                    {% if can_review %}<th scope="col">نتیجهٔ بررسی</th><th scope="col">دلیل رد یا یادداشت</th>{% endif %}
+                    </tr></thead>
+                    <tbody>
                 {% for item in group.items %}
-                <div class="alamut-document">
-                    <div>
+                <tr>
+                    <td>
                         <h4>{{ item.label }}{% if item.required %} <small>الزامی</small>{% endif %}</h4>
                         {% if item.file %}
                             <span class="alamut-status" data-status="{{ item.file.status }}">{{ item.file.get_status_display }}</span>
-                            <a class="alamut-download" href="{% url 'credential-download' item.file.pk %}">دانلود فایل</a>
                             <a class="alamut-download" href="{% url 'admin:logistics_drivercredential_change' item.file.pk %}">بررسی جداگانه</a>
                             {% with extension=item.file.original_name|lower|slice:"-4:" %}
                             {% if extension == ".jpg" or extension == ".png" or extension == "jpeg" or extension == "webp" %}
                             <img class="alamut-attachment-image" src="{% url 'credential-download' item.file.pk %}?preview=1" alt="پیش‌نمایش تصویر {{ item.label }}" loading="lazy">
+                            {% else %}
+                            <a class="alamut-download" href="{% url 'credential-download' item.file.pk %}">دانلود فایل</a>
                             {% endif %}
                             {% endwith %}
                             <div class="alamut-filename"><bdi>{{ item.file.original_name }}</bdi></div>
@@ -80,25 +89,31 @@
                         {% else %}
                             <span class="alamut-status" data-status="rejected">بارگذاری نشده</span>
                         {% endif %}
-                    </div>
-                    {% if can_review and item.file %}
-                    <div>
+                    </td>
+                    {% if can_review %}
+                    {% if item.file %}
+                    <td>
                         <label for="document_{{ item.file.pk }}">نتیجهٔ بررسی {{ item.label }}</label>
                         <select id="document_{{ item.file.pk }}" name="document_{{ item.file.pk }}">
                             <option value="pending">بدون تغییر</option>
                             <option value="approved"{% if item.decision == "approved" %} selected{% endif %}>تأیید مدرک</option>
                             <option value="rejected"{% if item.decision == "rejected" %} selected{% endif %}>رد مدرک</option>
                         </select>
-                    </div>
-                    <div>
+                    </td>
+                    <td>
                         <label for="reason_{{ item.file.pk }}">دلیل رد یا یادداشت {{ item.label }}</label>
                         <input type="text" id="reason_{{ item.file.pk }}" name="reason_{{ item.file.pk }}" maxlength="1000" value="{{ item.reason }}">
-                    </div>
+                    </td>
+                    {% else %}<td>—</td><td>—</td>{% endif %}
                     {% endif %}
-                </div>
-                {% empty %}
-                <p class="alamut-help">مدرکی در این بخش بارگذاری نشده است.</p>
+                </tr>
                 {% endfor %}
+                    </tbody>
+                </table>
+                </div>
+                {% else %}
+                <p class="alamut-help">مدرکی در این بخش بارگذاری نشده است.</p>
+                {% endif %}
             </section>
             {% endfor %}
         </section>

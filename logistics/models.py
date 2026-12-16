@@ -522,6 +522,9 @@ class Inspection(models.Model):
     discrepancies = models.JSONField(default=list, blank=True, verbose_name="مغایرت‌ها")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="زمان ثبت")
 
+    def __str__(self):
+        return f"بازرسی {self.get_stage_display()} محمولهٔ {self.shipment.title} ({self.shipment.code})"
+
     class Meta:
         verbose_name = "بازرسی"
         verbose_name_plural = "بازرسی‌ها"

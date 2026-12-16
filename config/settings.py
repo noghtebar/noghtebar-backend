@@ -24,6 +24,8 @@ ROLE_ORIGINS = {
     }.items()
 }
 SUPPORT_PHONE = os.getenv("SUPPORT_PHONE", "09915051383")
+ROAD_ROUTING_URL = os.getenv("ROAD_ROUTING_URL", "").rstrip("/")
+ROAD_ROUTING_PROFILE = os.getenv("ROAD_ROUTING_PROFILE", "driving")
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "")
 if not SECRET_KEY:
     if not DEBUG:

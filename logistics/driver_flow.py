@@ -401,18 +401,25 @@ def shipment_origin(shipment, *, city_only=False):
     return city["lat"], city["lng"]
 
 
-def route_estimate(shipment):
-    origin = shipment_origin(shipment)
-    if shipment.destination_lat is not None and shipment.destination_lng is not None:
+def route_estimate(shipment, *, city_centers=False):
+    from .road_routing import road_route
+
+    def center(name, province, city_id):
+        city = lookup(name, province, city_id)
+        if city and city["lat"] is not None and city["lng"] is not None:
+            return city["lat"], city["lng"]
+
+    origin = (
+        center(shipment.origin, shipment.origin_province, shipment.origin_city_id)
+        if city_centers else shipment_origin(shipment)
+    )
+    if not city_centers and shipment.destination_lat is not None and shipment.destination_lng is not None:
         dest = (float(shipment.destination_lat), float(shipment.destination_lng))
     else:
-        city = lookup(shipment.destination, shipment.destination_province, shipment.destination_city_id)
-        dest = (city["lat"], city["lng"]) if city and city["lat"] is not None and city["lng"] is not None else None
+        dest = center(shipment.destination, shipment.destination_province, shipment.destination_city_id)
     if not origin or not dest:
         return None, None
-    km = round(haversine(origin[0], origin[1], dest[0], dest[1]))
-    hours = max(1, round(km / 60))
-    return km, hours
+    return road_route(origin, dest)
 
 
 def available_market_shipments(user):

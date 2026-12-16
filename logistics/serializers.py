@@ -309,9 +309,6 @@ class ShipmentSerializer(LocalizedInputSerializer):
                 **{field: data[field] for field in self.market_preview_fields},
                 "destination_locked": True,
             }
-        km, hours = route_estimate(obj)
-        data["route_km"] = km
-        data["eta_hours"] = hours
         waybill = one_to_one("waybill")
         proof = one_to_one("delivery_proof")
         data["waybill"] = (
@@ -361,6 +358,11 @@ class ShipmentSerializer(LocalizedInputSerializer):
                 data.pop(key, None)
             data["destination_locked"] = True
         if user.role == "driver":
+            if getattr(self.context.get("view"), "action", None) == "retrieve":
+                km, minutes = route_estimate(obj, city_centers=data["destination_locked"])
+                data["route_km"] = km
+                data["eta_minutes"] = minutes
+                data["eta_hours"] = round(minutes / 60, 2) if minutes is not None else None
             data.pop("recipient_national_id", None)
             data.pop("waybill_code", None)
             data.pop("delivery_otp", None)

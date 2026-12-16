@@ -19,6 +19,45 @@ def png():
 @override_settings(MEDIA_ROOT=tempfile.gettempdir() + "/alamut-inspector-flow")
 class InspectorAndCrossPanelTests(FreightTests):
     @override_settings(MULTI_APP=False, SECURE_SSL_REDIRECT=False)
+    def test_operator_waybill_form_unlocks_driver_start_only_after_code_and_photo(self):
+        driver = self.users["driver"]
+        inspector = self.users["inspector"]
+        operator = self.users["operator"]
+        operator.is_staff = True
+        operator.save(update_fields=["is_staff"])
+        shipment = self.shipment(status="arrived_pickup", driver=driver, inspector=inspector)
+        admin = Client()
+        admin.force_login(operator)
+        url = reverse("admin:alamut_operations") + f"?section=shipment&record={shipment.pk}"
+        issue = {"record": shipment.pk, "action": "waybill_issue"}
+
+        self.assertNotContains(admin.get(url), "<button>صدور کد بارنامه</button>", html=True)
+        self.assertEqual(admin.post(url, issue).status_code, 302)
+        shipment.refresh_from_db()
+        self.assertEqual(shipment.status, "arrived_pickup")
+
+        Inspection.objects.create(
+            shipment=shipment, inspector=inspector, stage="loading",
+            packaging_ok=True, weight_ok=True, vehicle_ok=True, passed=True, decision="approved",
+        )
+        self.assertContains(admin.get(url), "<button>صدور کد بارنامه</button>", html=True)
+        self.assertEqual(admin.post(url, issue).status_code, 302)
+        shipment.refresh_from_db()
+        self.assertEqual(shipment.status, "waybill")
+        self.assertRegex(shipment.waybill_code, r"^[0-9]{4}$")
+        self.assertNotContains(admin.get(url), "<button>بارگذاری بارنامه</button>", html=True)
+
+        self.as_role("driver")
+        endpoint = f"shipments/{shipment.pk}/"
+        verified = self.post(endpoint + "waybill-verify/", {"code": shipment.waybill_code})
+        self.assertEqual(verified.status_code, 200, verified.data)
+        self.assertEqual(self.post(endpoint + "transition/", {"status": "in_transit"}).status_code, 400)
+        self.assertContains(admin.get(url), "<button>بارگذاری بارنامه</button>", html=True)
+        self.assertEqual(admin.post(url, {"record": shipment.pk, "action": "waybill_photo", "file": png()}).status_code, 302)
+        self.assertContains(admin.get(url), "مشاهدهٔ بارنامهٔ ثبت‌شده")
+        self.assertEqual(self.post(endpoint + "transition/", {"status": "in_transit"}).status_code, 200)
+
+    @override_settings(MULTI_APP=False, SECURE_SSL_REDIRECT=False)
     def test_delivery_hold_cannot_be_released_by_a_loading_report(self):
         inspector = self.users["inspector"]
         shipment = self.shipment(
@@ -103,6 +142,16 @@ class InspectorAndCrossPanelTests(FreightTests):
             "checklist": [{"key": "vehicle_present", "checked": True, "note": "در محل حاضر بود"}],
         })
         self.assertEqual(finalized.status_code, 200, finalized.data)
+        self.assertEqual(finalized.data["review_status"], "submitted")
+        before_retry = Notification.objects.filter(shipment=shipment).count()
+        retry = self.post(endpoint + "inspection-report/", {
+            "stage": "loading", "finalize": True, "seal_number": "QA-SEAL",
+            "notes": "گزارش متصدی آزمایشی",
+            "checklist": [{"key": "vehicle_present", "checked": True, "note": "در محل حاضر بود"}],
+        })
+        self.assertEqual(retry.status_code, 200, retry.data)
+        self.assertEqual(retry.data["id"], finalized.data["id"])
+        self.assertEqual(Notification.objects.filter(shipment=shipment).count(), before_retry)
         page = admin.get(url)
         self.assertContains(page, "ثبت تصمیم بازرسی")
         self.assertContains(page, "QA-SEAL")

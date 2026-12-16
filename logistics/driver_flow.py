@@ -173,11 +173,15 @@ def issue_waybill(user, shipment_id):
     shipment = Shipment.objects.select_for_update().get(pk=shipment_id)
     if shipment.status not in ["arrived_pickup", "loading", "waybill"]:
         raise ValidationError("بارنامه بعد از رسیدن راننده به بارگیری صادر می‌شود.")
+    if not shipment.driver_id:
+        raise ValidationError("ابتدا راننده را تخصیص دهید.")
     latest = shipment.inspections.filter(stage="loading").first()
     if not latest or not latest.passed:
         raise ValidationError("ابتدا بازرسی بارگیری باید تأیید شود.")
     code = f"{secrets.randbelow(10000):04d}"
     waybill, _ = Waybill.objects.get_or_create(shipment=shipment)
+    if waybill.verified_at:
+        raise ValidationError("راننده کد بارنامه را تأیید کرده است.")
     waybill.code_signed = _sign(code)
     waybill.sms_sent_at = timezone.now()
     waybill.verified_at = None
@@ -189,8 +193,8 @@ def issue_waybill(user, shipment_id):
     if shipment.status != "waybill":
         shipment.status = "waybill"
         update_fields.append("status")
-        event(shipment, user, "کد بارنامه برای راننده ارسال شد.")
     shipment.save(update_fields=update_fields)
+    event(shipment, user, "کد بارنامه برای راننده ارسال شد.")
     if shipment.driver_id:
         queue_sms(shipment.driver.phone, f"کد بارنامه {shipment.code}: {code}")
         notify_one(
@@ -212,6 +216,8 @@ def verify_waybill(user, shipment_id, code):
         raise ValidationError("هنوز کد بارنامه صادر نشده است.")
     if not _codes_match(waybill.code_signed, code):
         raise ValidationError("کد بارنامه نادرست است.")
+    if waybill.verified_at:
+        return shipment
     waybill.verified_at = timezone.now()
     waybill.save(update_fields=["verified_at"])
     shipment.waybill_verified_at = waybill.verified_at
@@ -276,13 +282,21 @@ def request_delivery_code(user, shipment_id):
 
 
 @transaction.atomic
-def add_delivery_photo(user, shipment_id, uploaded):
+def add_delivery_photo(user, shipment_id, uploaded, photo_id=None):
     shipment = _driver_shipment(user, shipment_id)
     if shipment.status != "near_destination":
         raise ValidationError("عکس تحویل فقط نزدیک مقصد ثبت می‌شود.")
     from .operations import validate_upload
 
     uploaded = validate_upload(uploaded)
+    if photo_id is not None:
+        photo = get_object_or_404(shipment.delivery_photos, pk=photo_id, uploaded_by=user)
+        previous = photo.file
+        photo.file = uploaded
+        photo.created_at = timezone.now()
+        photo.save(update_fields=["file", "created_at"])
+        transaction.on_commit(lambda: previous.delete(save=False))
+        return photo
     if shipment.delivery_photos.count() >= 5:
         raise ValidationError("حداکثر ۵ عکس تحویل ثبت می‌شود.")
     return DeliveryPhoto.objects.create(

@@ -189,11 +189,25 @@ class OfferSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "driver", "created_at"]
 
 
+def delivery_photo_data(photo):
+    return {
+        "id": photo.pk,
+        "name": photo.file.name.rsplit("/", 1)[-1],
+        "url": f"/api/delivery-photos/{photo.pk}/",
+    }
+
+
 class InspectionSerializer(serializers.ModelSerializer):
     inspector_name = serializers.CharField(
         source="inspector.get_full_name", read_only=True
     )
     photos = serializers.SerializerMethodField()
+    review_status = serializers.SerializerMethodField()
+
+    def get_review_status(self, obj) -> str:
+        from .inspector_flow import inspection_display_status
+
+        return inspection_display_status(obj)
 
     def get_photos(self, obj):
         return [
@@ -201,6 +215,7 @@ class InspectionSerializer(serializers.ModelSerializer):
                 "id": photo.id,
                 "kind": photo.kind,
                 "url": f"/api/inspection-photos/{photo.id}/download/",
+                "preview_url": f"/api/inspection-photos/{photo.id}/download/?preview=1",
             }
             for photo in obj.photos.all()
         ]
@@ -218,6 +233,7 @@ class InspectionSerializer(serializers.ModelSerializer):
             "passed",
             "decision",
             "decision_note",
+            "review_status",
             "checklist",
             "weight_empty",
             "weight_full",

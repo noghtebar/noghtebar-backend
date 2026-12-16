@@ -53,7 +53,7 @@ OPERATION_MODELS = {
     "ticket": (Ticket, None),
 }
 OPERATION_ACTIONS = {
-    "shipment": {"transition", "assign", "assign_inspector", "replace", "inspection_decision"},
+    "shipment": {"transition", "assign", "assign_inspector", "replace", "inspection_decision", "waybill_issue", "waybill_photo"},
     "incident": {"resolve"},
     "invoice": {"payment"},
     "lead": {"activity"},
@@ -133,9 +133,9 @@ class OperatorLoginForm(AdminAuthenticationForm):
             raise forms.ValidationError(str(detail)) from error
 
 
-def call_api(user, api_path, data=None, method="post"):
+def call_api(user, api_path, data=None, method="post", *, format="json"):
     """Call the same role and capability checked action after the outer CSRF check."""
-    request = getattr(APIRequestFactory(), method)(api_path, data, format="json")
+    request = getattr(APIRequestFactory(), method)(api_path, data, format=format)
     force_authenticate(request, user=user)
     match = resolve(api_path)
     return match.func(request, *match.args, **match.kwargs)
@@ -368,6 +368,7 @@ class AlamutAdminSite(admin.AdminSite):
         caps = request.user.capabilities
         section = request.GET.get("section")
         selected = None
+        inspection_input = None
         return_to = reverse("admin:alamut_operations")
         if section is not None:
             if section not in OPERATION_MODELS:
@@ -403,9 +404,13 @@ class AlamutAdminSite(admin.AdminSite):
                     "activity": f"/api/crm/leads/{identifier}/activity/",
                     "review": f"/api/drivers/{identifier}/review/",
                     "resolve": f"/api/incidents/{identifier}/resolve/",
+                    "waybill_issue": f"/api/shipments/{identifier}/waybill-issue/",
+                    "waybill_photo": f"/api/shipments/{identifier}/waybill-photo/",
                 }
                 if selected and (selected.pk != identifier or action not in OPERATION_ACTIONS[section]):
                     raise forms.ValidationError("عملیات با رکورد انتخاب‌شده مطابقت ندارد.")
+                if action in ("waybill_issue", "waybill_photo") and section != "shipment":
+                    raise PermissionDenied
                 if action == "inspection_decision":
                     report_id = forms.IntegerField(min_value=1).clean(payload.get("inspection"))
                     reports = inspection_reports(selected, report_id) if section == "shipment" else []
@@ -429,14 +434,27 @@ class AlamutAdminSite(admin.AdminSite):
                         raise forms.ValidationError("عملیات معتبر انتخاب کنید.")
                 if action == "review":
                     payload = review_payload(request.POST)
-                result = call_api(request.user, endpoint, payload)
-                if result.status_code < 400:
-                    messages.success(request, "عملیات ثبت شد.")
+                if action == "inspection_decision" and payload["decision"] and len((payload["note"] or "").strip()) < 3:
+                    inspection_input = {
+                        "id": report_id, "decision": payload["decision"],
+                        "note": payload["note"] or "", "items": payload["item_reviews"],
+                    }
+                elif action == "waybill_photo":
+                    uploaded = request.FILES.get("file")
+                    if uploaded is None:
+                        raise forms.ValidationError("فایل بارنامه را انتخاب کنید.")
+                    result = call_api(request.user, endpoint, {"file": uploaded}, format="multipart")
                 else:
-                    messages.error(request, json.dumps(result.data, ensure_ascii=False))
+                    result = call_api(request.user, endpoint, payload)
+                if inspection_input is None:
+                    if result.status_code < 400:
+                        messages.success(request, "عملیات ثبت شد.")
+                    else:
+                        messages.error(request, json.dumps(result.data, ensure_ascii=False))
+                    return redirect(return_to)
             except forms.ValidationError as error:
                 messages.error(request, " · ".join(error.messages))
-            return redirect(return_to)
+                return redirect(return_to)
 
         from .operations import profile_data
 
@@ -486,13 +504,32 @@ class AlamutAdminSite(admin.AdminSite):
             status_labels = dict(Shipment.Status.choices)
             for shipment in shipments:
                 shipment.can_assign_inspector = can_assign_inspector(shipment)
+                if selected:
+                    from .driver_flow import reveal_code
+
+                    waybill = getattr(shipment, "waybill", None)
+                    loading_report = shipment.inspections.filter(stage="loading").first()
+                    shipment.can_issue_waybill = (
+                        shipment.status in ("arrived_pickup", "loading", "waybill")
+                        and shipment.driver_id and loading_report and loading_report.passed
+                    )
+                    shipment.waybill_code_display = reveal_code(waybill.code_signed) if waybill and waybill.sms_sent_at and not waybill.verified_at else ""
                 shipment.operation_statuses = [
                     (target, status_labels[target])
                     for target, (source_statuses, roles) in TRANSITIONS.items()
-                    if shipment.status in source_statuses and "operator" in roles
+                    if shipment.status in source_statuses and "operator" in roles and target != "waybill"
                 ]
                 if shipment.status in ("pending", "approved", "assigned"):
                     shipment.operation_statuses.append(("cancelled", status_labels["cancelled"]))
+        inspection_reviews = []
+        if section == "shipment":
+            for report, can_review in inspection_reports(selected):
+                rows = inspection_review_rows(report)
+                if inspection_input and report.pk == inspection_input["id"]:
+                    report.form_input = inspection_input
+                for row in rows:
+                    row["selected"] = getattr(report, "form_input", {}).get("items", {}).get(row["key"], row["decision"])
+                inspection_reviews.append((report, rows, can_review))
         context = {
             **self.each_context(request),
             "title": f"عملیات {selected._meta.verbose_name} · {selected}" if selected else "عملیات و پیگیری حمل",
@@ -506,12 +543,7 @@ class AlamutAdminSite(admin.AdminSite):
             "inspectors": User.objects.filter(role="inspector", is_active=True)
             if shipments
             else [],
-            "inspection_reviews": [
-                (report, inspection_review_rows(report), can_review)
-                for report, can_review in inspection_reports(selected)
-            ]
-            if section == "shipment"
-            else [],
+            "inspection_reviews": inspection_reviews,
             "queue": DriverProfile.objects.select_related("user").filter(
                 status="submitted"
             )

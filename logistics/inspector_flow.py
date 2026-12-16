@@ -3,6 +3,7 @@
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
+from django.forms.models import model_to_dict
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -97,6 +98,11 @@ def inspection_review_rows(report):
         })
     for row in rows:
         row["decision"] = report.item_reviews.get(row["key"], "")
+        row["group"] = (
+            "تصاویر" if row.get("photo") else
+            "چک‌لیست میدانی" if row["key"].startswith("check_") else
+            "اطلاعات و مغایرت‌ها"
+        )
     return rows
 
 
@@ -174,8 +180,22 @@ def _open_inspection(shipment, user, stage):
     )
 
 
+def inspection_was_submitted(report):
+    return AuditLog.objects.filter(
+        action="inspection.report", object_id=str(report.pk), detail__finalize=True,
+    ).exists()
+
+
+def inspection_display_status(report):
+    if report.passed:
+        return "approved"
+    if report.decision == "stopped":
+        return "rejected"
+    return "submitted" if inspection_was_submitted(report) else "draft"
+
+
 @transaction.atomic
-def save_inspection_photo(user, shipment_id, uploaded, kind):
+def save_inspection_photo(user, shipment_id, uploaded, kind, photo_id=None):
     shipment = _inspector_shipment(user, shipment_id)
     if kind not in PHOTO_KINDS:
         raise ValidationError("نوع عکس بازرسی معتبر نیست.")
@@ -189,7 +209,16 @@ def save_inspection_photo(user, shipment_id, uploaded, kind):
     if status not in INSPECTION_STATUSES[stage]:
         raise ValidationError("وضعیت بار با مرحله بازرسی مطابقت ندارد.")
     report = _open_inspection(shipment, user, stage)
-    photo = InspectionPhoto.objects.create(inspection=report, kind=kind, file=uploaded)
+    if inspection_was_submitted(report):
+        raise ValidationError("گزارش برای تصمیم اپراتور ارسال شده است.")
+    if photo_id is None:
+        photo = InspectionPhoto.objects.create(inspection=report, kind=kind, file=uploaded)
+    else:
+        photo = get_object_or_404(report.photos, pk=photo_id, kind=kind)
+        previous = photo.file
+        photo.file = uploaded
+        photo.save(update_fields=["file"])
+        transaction.on_commit(lambda: previous.delete(save=False))
     audit(user, "inspection.photo", photo, {"kind": kind})
     return report
 
@@ -205,7 +234,15 @@ def save_inspection_report(user, shipment_id, payload):
         raise ValidationError("مرحله بازرسی معتبر نیست.")
     if status not in INSPECTION_STATUSES[stage]:
         raise ValidationError("وضعیت بار با مرحله بازرسی مطابقت ندارد.")
+    finalize = payload.get("finalize") in [True, "true", "1", 1]
+    latest = shipment.inspections.filter(stage=stage).order_by("-id").first()
+    if latest and latest.passed:
+        if finalize:
+            return latest
+        raise ValidationError("این گزارش قبلاً تأیید شده است.")
     report = _open_inspection(shipment, user, stage)
+    submitted = inspection_was_submitted(report)
+    original = model_to_dict(report) if submitted else None
     previous_rows = {
         row["key"]: (row.get("value"), row.get("note"))
         for row in inspection_review_rows(report)
@@ -246,7 +283,10 @@ def save_inspection_report(user, shipment_id, payload):
             for row in inspection_review_rows(report)
             if row["decision"] and previous_rows.get(row["key"]) == (row.get("value"), row.get("note"))
         }
-    finalize = payload.get("finalize") in [True, "true", "1", 1]
+    if submitted:
+        if finalize and model_to_dict(report) == original:
+            return report
+        raise ValidationError("گزارش برای تصمیم اپراتور ارسال شده است. وضعیت آن را در همین صفحه بررسی کنید.")
     if finalize:
         if report.photos.count() < 1:
             raise ValidationError("حداقل یک عکس بازرسی لازم است.")

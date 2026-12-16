@@ -19,7 +19,9 @@
 <form method="post">{% csrf_token %}<input type="hidden" name="action" value="review"><input type="hidden" name="record" value="{{ review.user.id }}"><input type="hidden" name="submission" value="{{ review.submission }}">
 {% for doc in review.documents %}<div class="ops-doc"><a href="{{ doc.url }}">{{ doc.label }} — {{ doc.name }}</a><label>نتیجه <select name="document_{{ doc.id }}"><option value="pending">بررسی نشده</option><option value="approved">تأیید</option><option value="rejected">رد</option></select></label><label>دلیل رد <input name="reason_{{ doc.id }}" maxlength="1000"></label></div>{% endfor %}
 <div class="ops-form"><label>نتیجه پرونده <select name="status"><option value="approved">تأیید همکاری</option><option value="rejected">نیازمند اصلاح</option></select></label><label>توضیح <textarea name="note" maxlength="2000"></textarea></label><button type="submit">ثبت نتیجه بررسی</button></div></form>{% endif %}</section>{% endif %}
-{% if 'dispatch' in caps and not selected or section == 'shipment' %}<section class="ops-section"><h2>{% if selected %}محموله{% else %}۵۰ محمولهٔ اخیر{% endif %}</h2><p><a href="{% url 'admin:logistics_shipment_changelist' %}">همهٔ بارها</a></p>{% for item in shipments %}<article class="ops-row"><h3>{{ item.code }} — {{ item.title }}</h3><p>{{ item.origin }} ← {{ item.destination }} — {{ item.get_status_display }}</p><p>راننده {{ item.driver|default:'تخصیص نیافته' }} · متصدی {{ item.inspector|default:'تخصیص نیافته' }}</p>
+{% if 'dispatch' in caps and not selected or section == 'shipment' %}<section class="ops-section"><h2>{% if selected %}محموله{% else %}۵۰ محمولهٔ اخیر{% endif %}</h2><p><a href="{% url 'admin:logistics_shipment_changelist' %}">همهٔ بارها</a></p>{% for item in shipments %}<article class="ops-row"><h3>{{ item.code }} — {{ item.title }}</h3>
+<p>{{ item.origin }} ← {{ item.destination }} — <span {% if selected %}data-live-shipment-status aria-live="polite"{% endif %}>{{ item.get_status_display }}</span></p>
+<p>راننده {{ item.driver|default:'تخصیص نیافته' }} · متصدی {{ item.inspector|default:'تخصیص نیافته' }}</p>
 {% if item.operation_statuses %}<form method="post" class="ops-form">{% csrf_token %}<input type="hidden" name="record" value="{{ item.id }}"><input type="hidden" name="action" value="transition"><label>مرحله <select name="status">{% for value, label in item.operation_statuses %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select></label><label>یادداشت <input name="note" maxlength="1000"></label><button>ثبت مرحله</button></form>{% endif %}
 {% if item.status == 'approved' %}
 <h4>پیشنهادهای کرایه</h4>
@@ -58,6 +60,35 @@
 {% else %}<p>برای تخصیص، یک حساب فعال با نقش متصدی لازم است.</p>{% endif %}
 {% endif %}
 {% if selected %}
+{% if item.status == "arrived_pickup" or item.status == "loading" or item.status == "waybill" %}
+<section class="ops-section" aria-label="بارنامه" data-waybill-state="{% if item.waybill.verified_at %}verified{% elif item.waybill.sms_sent_at %}issued{% else %}pending{% endif %}">
+  <h4>بارنامه</h4>
+  {% if item.waybill.verified_at %}
+    <p>راننده کد بارنامه را تأیید کرده است.</p>
+    {% if item.waybill.photo %}<p><a href="/api/waybills/{{ item.pk }}/photo/">مشاهدهٔ بارنامهٔ ثبت‌شده</a></p>{% endif %}
+    <form method="post" enctype="multipart/form-data" class="ops-form">
+      {% csrf_token %}
+      <input type="hidden" name="record" value="{{ item.pk }}">
+      <input type="hidden" name="action" value="waybill_photo">
+      <label>تصویر یا فایل بارنامه <input type="file" name="file" accept=".pdf,.jpg,.jpeg,.png" required></label>
+      <button>بارگذاری بارنامه</button>
+    </form>
+  {% elif item.waybill.sms_sent_at %}
+    <p>کد صادر شد. در انتظار تأیید راننده.</p>
+    {% if item.waybill_code_display %}<p>کد بارنامه <bdi>{{ item.waybill_code_display }}</bdi></p>{% endif %}
+  {% elif not item.can_issue_waybill %}
+    <p>ابتدا گزارش بازرسی بارگیری را تأیید کنید.</p>
+  {% endif %}
+  {% if item.can_issue_waybill and not item.waybill.verified_at %}
+    <form method="post" class="ops-form">
+      {% csrf_token %}
+      <input type="hidden" name="record" value="{{ item.pk }}">
+      <input type="hidden" name="action" value="waybill_issue">
+      <button>{% if item.waybill.sms_sent_at %}صدور دوبارهٔ کد بارنامه{% else %}صدور کد بارنامه{% endif %}</button>
+    </form>
+  {% endif %}
+</section>
+{% endif %}
 {% include "admin/alamut_inspection_reports.html" %}
 {% if item.driver_id and item.status == 'assigned' or item.driver_id and item.status == 'loading' %}
 <form method="post" class="ops-form">

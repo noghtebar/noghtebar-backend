@@ -525,11 +525,13 @@ class ShipmentViewSet(viewsets.ModelViewSet):
     @extend_schema(request=OpenApiTypes.BINARY, responses=InspectionSerializer)
     @action(detail=True, methods=["post"], url_path="inspection-photos")
     def inspection_photos(self, request, pk=None):
+        photo_id = request.data.get("photo_id")
         report = save_inspection_photo(
             request.user,
             self.get_object().pk,
             request.FILES.get("file"),
             request.data.get("kind") or "cargo",
+            serializers.IntegerField(min_value=1).run_validation(photo_id) if photo_id is not None else None,
         )
         return Response(InspectionSerializer(report).data)
 
@@ -830,8 +832,14 @@ class ShipmentViewSet(viewsets.ModelViewSet):
     @extend_schema(request=OpenApiTypes.BINARY, responses=OpenApiTypes.OBJECT)
     @action(detail=True, methods=["post"], url_path="delivery-photos")
     def delivery_photos(self, request, pk=None):
-        photo = add_delivery_photo(request.user, self.get_object().pk, request.FILES.get("file"))
-        return Response({"id": photo.pk, "count": photo.shipment.delivery_photos.count()}, status=201)
+        from .serializers import delivery_photo_data
+
+        photo_id = request.data.get("photo_id")
+        photo = add_delivery_photo(
+            request.user, self.get_object().pk, request.FILES.get("file"),
+            serializers.IntegerField(min_value=1).run_validation(photo_id) if photo_id is not None else None,
+        )
+        return Response({**delivery_photo_data(photo), "count": photo.shipment.delivery_photos.count()}, status=201)
 
     @extend_schema(request=OpenApiTypes.OBJECT, responses=ShipmentSerializer)
     @action(detail=True, methods=["post"])

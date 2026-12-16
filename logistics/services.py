@@ -150,6 +150,11 @@ TRANSITIONS = {
 
 @transaction.atomic
 def transition(shipment_id, user, target, note=""):
+    if target == "waybill":
+        from .driver_flow import issue_waybill as issue_trip_waybill
+
+        issue_trip_waybill(user, shipment_id)
+        return Shipment.objects.get(pk=shipment_id)
     shipment = Shipment.objects.select_for_update().get(pk=shipment_id)
     if user.role == "owner" and shipment.owner_id != user.pk:
         raise PermissionDenied()

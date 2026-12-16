@@ -1,4 +1,55 @@
 (() => {
+  for (const form of document.querySelectorAll("[data-inspection-review]")) {
+    const note = form.elements.namedItem("note");
+    const error = form.querySelector("[data-inspection-note-error]");
+    const showNoteError = () => {
+      error.hidden = false;
+      note.setAttribute("aria-invalid", "true");
+      note.focus();
+    };
+    note.addEventListener("invalid", (event) => {
+      event.preventDefault();
+      showNoteError();
+    });
+    note.addEventListener("input", () => {
+      if (note.value.trim().length >= 3) {
+        error.hidden = true;
+        note.removeAttribute("aria-invalid");
+      }
+    });
+    form.addEventListener("submit", (event) => {
+      if (event.submitter?.value !== "items" && note.value.trim().length < 3) {
+        event.preventDefault();
+        showNoteError();
+      }
+    });
+  }
+  const waybill = document.querySelector('[data-waybill-state="issued"]');
+  const shipmentStatus = document.querySelector("[data-live-shipment-status]");
+  if (shipmentStatus) {
+    let checking = false;
+    const timer = setInterval(async () => {
+      if (checking || document.hidden || !navigator.onLine) return;
+      checking = true;
+      try {
+        const response = await fetch(window.location.href, { cache: "no-store" });
+        if (!response.ok || response.redirected) return;
+        const content = new DOMParser().parseFromString(await response.text(), "text/html");
+        const status = content.querySelector("[data-live-shipment-status]");
+        if (status && status.textContent !== shipmentStatus.textContent)
+          shipmentStatus.textContent = status.textContent;
+        const updated = content.querySelector('[data-waybill-state="verified"]');
+        if (updated && waybill?.isConnected && !waybill.contains(document.activeElement)) {
+          waybill.replaceWith(updated);
+        }
+      } catch {
+        // The next check retries after the connection recovers.
+      } finally {
+        checking = false;
+      }
+    }, waybill ? 5000 : 10000);
+    addEventListener("pagehide", () => clearInterval(timer), { once: true });
+  }
   const chat = document.querySelector("[data-live-chat]");
   const tickets = new Map(
     Array.from(document.querySelectorAll("[data-live-ticket]"), (row) => [

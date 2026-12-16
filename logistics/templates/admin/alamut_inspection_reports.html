@@ -1,24 +1,31 @@
 {% for report, rows, can_review in inspection_reviews %}
 <section class="ops-row">
-  <h4>گزارش بازرسی {{ report.get_stage_display }}</h4>
-  <p>متصدی {{ report.inspector }} · {% if can_review %}در انتظار تصمیم اپراتور{% else %}{{ report.get_decision_display }}{% endif %}</p>
+  <h4>بازرسی {{ report.get_stage_display }} محمولهٔ {{ report.shipment.title }} · <bdi>{{ report.shipment.code }}</bdi></h4>
+  <p>زمان ثبت {{ report.created_at|date:"Y/m/d H:i" }}</p>
+  <p>متصدی {{ report.inspector }} · {% if report.passed %}تأیید شده{% elif report.decision == "stopped" %}نیازمند اصلاح{% else %}در انتظار تصمیم اپراتور{% endif %}</p>
+  {% if report.discrepancies %}<p>موارد نیازمند بررسی · {{ report.discrepancies|join:"، " }}</p>{% endif %}
   {% if report.decision_note %}<p>{{ report.decision_note }}</p>{% endif %}
   {% if can_review %}
-  <form method="post">
+  <form method="post" data-inspection-review>
     {% csrf_token %}
     <input type="hidden" name="record" value="{{ item.pk }}">
     <input type="hidden" name="action" value="inspection_decision">
     <input type="hidden" name="inspection" value="{{ report.pk }}">
   {% endif %}
   {% for row in rows %}
+  {% ifchanged row.group %}{% if not forloop.first %}</details>{% endif %}
+  <details class="ops-section" {% if row.group == "چک‌لیست میدانی" or report.form_input %}open{% endif %}>
+    <summary>{{ row.group }}</summary>
+  {% endifchanged %}
   <fieldset class="ops-section">
     <legend>{{ row.label }}</legend>
     {% if row.photo %}
       {% url 'inspection-photo-download' row.photo.pk as photo_url %}
       {% if row.preview %}
         <p><a href="{{ photo_url }}?preview=1"><img src="{{ photo_url }}?preview=1" alt="{{ row.label }}" loading="lazy" style="width:min(100%, 22rem);height:auto"></a></p>
+      {% else %}
+        <p><a href="{{ photo_url }}">دانلود {{ row.label }}</a></p>
       {% endif %}
-      <p><a href="{{ photo_url }}">دانلود {{ row.label }}</a></p>
     {% elif row.is_check %}
       <p>{% if row.value %}تأیید شده توسط متصدی{% else %}تأیید نشده توسط متصدی{% endif %}</p>
     {% elif row.key == 'field_discrepancies' %}
@@ -32,8 +39,8 @@
       <label>تصمیم دربارهٔ {{ row.label }}
         <select name="item_review_{{ row.key }}">
           <option value="">بررسی نشده</option>
-          <option value="approved"{% if row.decision == 'approved' %} selected{% endif %}>تأیید</option>
-          <option value="rejected"{% if row.decision == 'rejected' %} selected{% endif %}>رد</option>
+          <option value="approved"{% if row.selected == 'approved' %} selected{% endif %}>تأیید</option>
+          <option value="rejected"{% if row.selected == 'rejected' %} selected{% endif %}>رد</option>
         </select>
       </label>
     {% elif row.decision == 'approved' %}
@@ -42,19 +49,25 @@
       <p>رد اپراتور</p>
     {% endif %}
   </fieldset>
+  {% if forloop.last %}</details>{% endif %}
   {% endfor %}
   {% if can_review %}
     <div class="ops-form">
-      <button type="submit" name="review_mode" value="items">ذخیرهٔ تصمیم‌های موردی</button>
+      <button type="submit" name="review_mode" value="items" formnovalidate>ذخیرهٔ تصمیم‌های موردی</button>
       <label>تصمیم نهایی
-        <select name="decision">
+        <select name="decision" required>
           <option value="">انتخاب تصمیم</option>
-          <option value="approved">تأیید گزارش</option>
-          <option value="corrected">تأیید با اصلاح</option>
-          <option value="stopped">رد گزارش و توقف بار</option>
+          <option value="approved" {% if report.form_input.decision == "approved" %}selected{% endif %}>تأیید گزارش</option>
+          <option value="corrected" {% if report.form_input.decision == "corrected" %}selected{% endif %}>تأیید با اصلاح</option>
+          <option value="stopped" {% if report.form_input.decision == "stopped" %}selected{% endif %}>رد گزارش و توقف بار</option>
         </select>
       </label>
-      <label>یادداشت تصمیم نهایی <input name="note" minlength="3" maxlength="500"></label>
+      <label>یادداشت تصمیم نهایی (الزامی، حداقل ۳ نویسه)
+        <input name="note" value="{{ report.form_input.note }}" minlength="3" maxlength="500" required
+          aria-describedby="inspection-note-{{ report.pk }}" {% if report.form_input %}aria-invalid="true"{% endif %}>
+        <span class="errornote" data-inspection-note-error id="inspection-note-{{ report.pk }}"
+          {% if not report.form_input %}hidden{% endif %}>یادداشت تصمیم حداقل ۳ نویسه است.</span>
+      </label>
       <button type="submit" name="review_mode" value="final">ثبت تصمیم بازرسی</button>
     </div>
   </form>

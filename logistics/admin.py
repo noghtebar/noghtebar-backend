@@ -595,11 +595,13 @@ class OwnerIdentityAdmin(DossierAdmin):
         if request.method == "GET":
             identity = mark_dossier_seen(request.user, identity)
         if request.method == "POST":
-            result = call_api(
-                request.user,
-                f"/api/owner-identity/{identity.pk}/review/",
-                {key: request.POST.get(key, "") for key in ("status", "note", "submission")},
-            )
+            payload = {key: request.POST.get(key, "") for key in ("status", "note", "submission")}
+            if any(f"status_{slot}" in request.POST for slot in OwnerKycFile.Slot.values):
+                payload["files"] = {
+                    slot: {"status": request.POST.get(f"status_{slot}", ""), "note": request.POST.get(f"note_{slot}", "")}
+                    for slot in OwnerKycFile.Slot.values
+                }
+            result = call_api(request.user, f"/api/owner-identity/{identity.pk}/review/", payload)
             if result.status_code < 400:
                 messages.success(request, "نتیجهٔ بررسی ثبت شد و به صاحب بار اطلاع داده شد.")
                 return redirect("admin:logistics_owneridentity_change", identity.pk)

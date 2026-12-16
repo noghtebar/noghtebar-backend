@@ -818,6 +818,11 @@ class OwnerKycFile(models.Model):
         DOCUMENT = "document", "مدرک"
         SELFIE = "selfie", "سلفی با مدرک"
 
+    class Review(models.TextChoices):
+        PENDING = "pending", "در انتظار بررسی"
+        APPROVED = "approved", "تأیید شده"
+        REJECTED = "rejected", "نیازمند اصلاح"
+
     identity = models.ForeignKey(
         OwnerIdentity,
         on_delete=models.CASCADE,
@@ -826,6 +831,8 @@ class OwnerKycFile(models.Model):
     )
     slot = models.CharField(max_length=20, choices=Slot.choices, verbose_name="بخش")
     file = models.FileField(upload_to=owner_kyc_path, verbose_name="فایل")
+    review_status = models.CharField(max_length=8, choices=Review.choices, blank=True, default="")
+    review_note = models.CharField(max_length=500, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="زمان ثبت")
 
     class Meta:

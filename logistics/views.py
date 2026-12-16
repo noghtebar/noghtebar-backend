@@ -1306,7 +1306,8 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
     def files(self, request, pk=None):
         user = User.objects.select_for_update().get(pk=request.user.pk)
         identity = get_object_or_404(OwnerIdentity, pk=pk, user=user)
-        if user.role != "owner" or dossier_locked(identity):
+        replacing_rejected = identity.status == "rejected"
+        if user.role != "owner" or (dossier_locked(identity) and not replacing_rejected):
             raise PermissionDenied(DOSSIER_LOCKED_MESSAGE)
         if request.data.get("id_type", identity.id_type) != identity.id_type:
             raise ValidationError("نوع مدرک تغییر کرده است. صفحه را تازه کنید.")
@@ -1315,13 +1316,19 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
         slot = request.data.get("slot")
         if slot not in OwnerKycFile.Slot.values or len(request.FILES.getlist("file")) != 1:
             raise ValidationError("برای هر بخش یک تصویر انتخاب کنید.")
-        file = validate_identity_image(request.FILES["file"])
         previous = identity.files.filter(slot=slot).first()
+        if replacing_rejected and previous and previous.review_status == "approved":
+            raise PermissionDenied("این تصویر تأیید شده و نیازی به جایگزینی ندارد.")
+        file = validate_identity_image(request.FILES["file"])
         document, _ = OwnerKycFile.objects.update_or_create(
-            identity=identity, slot=slot, defaults={"file": file}
+            identity=identity, slot=slot,
+            defaults={"file": file, "review_status": "pending", "review_note": ""},
         )
         if previous and previous.file.name != document.file.name:
             transaction.on_commit(lambda: previous.file.delete(save=False))
+        if replacing_rejected:
+            audit(user, "owner_identity.replace_photo", identity, {"slot": slot})
+            return Response(OwnerIdentitySerializer(identity).data)
         identity.status = "pending" if identity.files.count() == 2 else "missing"
         identity.save(update_fields=["status", "updated_at"])
         return Response(OwnerIdentitySerializer(identity).data)
@@ -1331,13 +1338,17 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
     def submit(self, request, pk=None):
         user = User.objects.select_for_update().get(pk=request.user.pk)
         identity = get_object_or_404(OwnerIdentity, pk=pk, user=user)
-        if dossier_locked(identity):
+        replacing_rejected = identity.status == "rejected"
+        if dossier_locked(identity) and not replacing_rejected:
             raise PermissionDenied(DOSSIER_LOCKED_MESSAGE)
+        if replacing_rejected and not OwnerIdentitySerializer(identity).data["replacement_ready"]:
+            raise ValidationError("ابتدا همهٔ تصاویر ردشده را جایگزین کنید.")
         if not owner_identity_fields_complete(user) or identity.files.count() != 2:
             raise ValidationError("اطلاعات و هر دو تصویر را برای ارسال تکمیل کنید.")
         identity.status = "pending"
         identity.note = ""
-        identity.save(update_fields=["status", "note", "updated_at"])
+        identity.first_seen_at = None
+        identity.save(update_fields=["status", "note", "first_seen_at", "updated_at"])
         return Response(OwnerIdentitySerializer(identity).data)
 
     @action(detail=True, methods=["post"])
@@ -1359,6 +1370,31 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
         if identity.files.count() != 2 or (outcome == "approved" and not owner_identity_fields_complete(user)):
             raise ValidationError("اطلاعات هویتی و هر دو عکس باید تکمیل شده باشند.")
         note = serializers.CharField(max_length=500, allow_blank=True).run_validation(request.data.get("note", ""))
+        decisions = request.data.get("files")
+        # Older clients may still approve the complete dossier in one request.
+        if decisions is not None or outcome == "approved":
+            documents = list(identity.files.all())
+            if decisions is None:
+                decisions = {document.slot: {"status": "approved"} for document in documents}
+            if not isinstance(decisions, dict):
+                raise ValidationError("نتیجهٔ بررسی تصاویر معتبر نیست.")
+            if set(decisions) != {document.slot for document in documents}:
+                raise ValidationError("نتیجهٔ بررسی هر دو تصویر را مشخص کنید.")
+            for document in documents:
+                decision = decisions[document.slot]
+                if not isinstance(decision, dict) or decision.get("status") not in ("approved", "rejected"):
+                    raise ValidationError("نتیجهٔ بررسی هر دو تصویر را مشخص کنید.")
+                document.review_status = decision["status"]
+                document.review_note = serializers.CharField(max_length=500, allow_blank=True).run_validation(
+                    decision.get("note", "") if document.review_status == "rejected" else ""
+                )
+                if document.review_status == "rejected" and not document.review_note:
+                    raise ValidationError("دلیل رد هر تصویر را کنار همان تصویر بنویسید.")
+            if any(document.review_status == "rejected" for document in documents) != (outcome == "rejected"):
+                raise ValidationError("نتیجهٔ پرونده باید با نتیجهٔ بررسی هر دو تصویر هماهنگ باشد.")
+            OwnerKycFile.objects.bulk_update(documents, ["review_status", "review_note"])
+            if outcome == "rejected" and not note:
+                note = "تصاویر مشخص‌شده را جایگزین و پرونده را دوباره ارسال کنید."
         identity = mark_dossier_seen(request.user, identity)
         identity.status = outcome
         identity.note = note

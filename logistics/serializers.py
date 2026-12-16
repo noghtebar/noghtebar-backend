@@ -1,3 +1,4 @@
+from hashlib import sha256
 from collections.abc import Mapping
 
 from django.db import transaction
@@ -770,20 +771,30 @@ class OwnerKycFileSerializer(serializers.ModelSerializer):
     url = serializers.SerializerMethodField()
 
     def get_url(self, obj) -> str:
-        return f"/api/owner-kyc/{obj.id}/download/"
+        version = sha256(obj.file.name.encode()).hexdigest()[:16]
+        return f"/api/owner-kyc/{obj.id}/download/?v={version}"
 
     class Meta:
         model = OwnerKycFile
-        fields = ["id", "slot", "url", "created_at"]
+        fields = ["id", "slot", "url", "created_at", "review_status", "review_note"]
 
 
 class OwnerIdentitySerializer(serializers.ModelSerializer):
     files = OwnerKycFileSerializer(many=True, read_only=True)
     user_name = serializers.CharField(source="user.get_full_name", read_only=True)
     editable = serializers.SerializerMethodField()
+    replacement_ready = serializers.SerializerMethodField()
 
     def get_editable(self, obj) -> bool:
         return not dossier_locked(obj)
+
+    def get_replacement_ready(self, obj) -> bool:
+        return obj.status == "rejected" and not any(
+            file.review_status == "rejected" for file in obj.files.all()
+        ) and AuditLog.objects.filter(
+            actor_id=obj.user_id, action="owner_identity.replace_photo",
+            object_id=str(obj.pk), created_at__gte=obj.updated_at,
+        ).exists()
 
     class Meta:
         model = OwnerIdentity
@@ -795,6 +806,7 @@ class OwnerIdentitySerializer(serializers.ModelSerializer):
             "updated_at",
             "user_name",
             "editable",
+            "replacement_ready",
             "files",
         ]
         read_only_fields = ["id", "status", "note", "updated_at"]

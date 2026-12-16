@@ -1089,3 +1089,32 @@ class OperationsTests(TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.data["positions"][0]["stale"])
         self.assertIn(s2.pk, [v["id"] for v in r.data["moving_without_location"]])
+
+    def test_owner_replaces_only_the_rejected_image(self):
+        self.owner.first_name, self.owner.last_name = "Owner", "Test"
+        self.owner.national_id, self.owner.postal_code = "0000000019", "1234567890"
+        self.owner.save()
+        identity = OwnerIdentity.objects.create(user=self.owner, id_type="national_card")
+        endpoint = f"owner-identity/{identity.pk}/"
+        self.client.force_authenticate(self.owner)
+        for slot in ("document", "selfie"):
+            result = self.client.post("/api/" + endpoint + "files/", {"slot": slot, "file": self.image()}, format="multipart")
+            self.assertEqual(result.status_code, 200, result.data)
+        self.client.force_authenticate(self.operator)
+        reviewed = self.post(endpoint + "review/", {
+            "status": "rejected",
+            "files": {"document": {"status": "rejected", "note": "تصویر کارت ناخواناست"}, "selfie": {"status": "approved"}},
+        })
+        self.assertEqual(reviewed.status_code, 200, reviewed.data)
+        images = {file["slot"]: file for file in reviewed.data["files"]}
+        self.assertEqual(images["document"]["review_note"], "تصویر کارت ناخواناست")
+        self.assertEqual(images["selfie"]["review_status"], "approved")
+        self.client.force_authenticate(self.owner)
+        disallowed = self.client.post("/api/" + endpoint + "files/", {"slot": "selfie", "file": self.image()}, format="multipart")
+        self.assertEqual(disallowed.status_code, 403)
+        allowed = self.client.post("/api/" + endpoint + "files/", {"slot": "document", "file": self.image()}, format="multipart")
+        self.assertEqual(allowed.status_code, 200, allowed.data)
+        self.assertTrue(allowed.data["replacement_ready"])
+        resubmitted = self.post(endpoint + "submit/", {})
+        self.assertEqual(resubmitted.data["status"], "pending")
+        self.assertEqual(next(file for file in resubmitted.data["files"] if file["slot"] == "selfie")["url"], images["selfie"]["url"])

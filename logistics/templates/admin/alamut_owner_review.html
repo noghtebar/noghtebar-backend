@@ -30,22 +30,38 @@
     <section class="alamut-card" aria-labelledby="owner-documents-title">
         <h2 id="owner-documents-title">مدارک احراز هویت</h2>
         <p>نوع مدرک {{ identity.get_id_type_display }}</p>
-        <div class="alamut-review-grid">
+        <table class="alamut-details">
+            <thead><tr><th scope="col">مدرک</th><th scope="col">تصویر و وضعیت</th></tr></thead>
+            <tbody>
             {% for item in documents %}
-            <section class="alamut-document-group">
-                <h3>{{ item.label }}</h3>
-                {% if item.file %}
-                <img class="alamut-attachment-image" src="{% url 'owner-kyc-download' item.file.pk %}?preview=1" alt="پیش‌نمایش تصویر {{ item.label }}" loading="lazy">
-                <a class="alamut-download" href="{% url 'owner-kyc-download' item.file.pk %}">دانلود تصویر</a>
+            <tr>
+                <th scope="row">{{ item.label }}</th>
+                <td>{% if item.file %}
+                    <img class="alamut-attachment-image" src="{% url 'owner-kyc-download' item.file.pk %}?preview=1" alt="پیش‌نمایش تصویر {{ item.label }}" loading="lazy">
+                    {% if item.file.review_status %}<p>{{ item.file.get_review_status_display }}</p>{% endif %}
+                    {% if item.file.review_note %}<p>{{ item.file.review_note }}</p>{% endif %}
+                    {% if can_review %}
+                    <label>نتیجهٔ بررسی {{ item.label }}
+                        <select name="status_{{ item.file.slot }}" form="owner-review" required>
+                            <option value="">انتخاب کنید</option>
+                            <option value="approved" {% if item.file.review_status == "approved" %}selected{% endif %}>تأیید تصویر</option>
+                            <option value="rejected">رد تصویر</option>
+                        </select>
+                    </label>
+                    <label>دلیل رد {{ item.label }}
+                        <input name="note_{{ item.file.slot }}" form="owner-review" maxlength="500">
+                    </label>
+                    {% endif %}
                 {% else %}
-                <span class="alamut-status" data-status="rejected">بارگذاری نشده</span>
-                {% endif %}
-            </section>
+                    <span class="alamut-status" data-status="rejected">بارگذاری نشده</span>
+                {% endif %}</td>
+            </tr>
             {% endfor %}
-        </div>
+            </tbody>
+        </table>
     </section>
     {% if can_review %}
-    <form method="post" class="alamut-card">
+    <form method="post" class="alamut-card" id="owner-review">
         {% csrf_token %}
         <input type="hidden" name="submission" value="{{ submission }}">
         <h2>نتیجهٔ نهایی پرونده</h2>

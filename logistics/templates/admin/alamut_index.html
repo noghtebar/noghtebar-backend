@@ -1,4 +1,5 @@
 {% extends "admin/index.html" %}
+{% block nav-sidebar %}{% include "admin/nav_sidebar.html" %}{% endblock %}
 {% block content %}
 <nav class="alamut-shortcuts" aria-label="دسترسی سریع">
     {% if user.is_superuser or user.role == 'operator' and perms.logistics.view_user %}<a class="alamut-card" href="{% url 'admin:logistics_user_changelist' %}"><strong>مدیریت کاربران</strong><span>جست‌وجو و پروندهٔ حساب‌ها</span></a>{% endif %}

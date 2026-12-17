@@ -567,7 +567,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
         if inspection_status(shipment) not in allowed:
             raise ValidationError("وضعیت بار با مرحله بازرسی مطابقت ندارد.")
         # A legacy form must not supersede a report being reviewed in operations.
-        latest = shipment.inspections.filter(stage=data["stage"]).order_by("-id").first()
+        latest = shipment.current_inspections.filter(stage=data["stage"]).order_by("-id").first()
         if latest and (latest.decision == "pending" or latest.decision_note):
             raise ValidationError("از فرم گزارش بازرسی این مرحله استفاده کنید.")
         passed = all(data[key] for key in ["packaging_ok", "weight_ok", "vehicle_ok"])
@@ -1941,11 +1941,10 @@ def inspection_photo_download(request, pk):
     photo = get_object_or_404(InspectionPhoto.objects.select_related("inspection__shipment"), pk=pk)
     shipment = photo.inspection.shipment
     user = request.user
-    allowed = user.role == "operator" or user.id in {
-        shipment.owner_id,
-        shipment.driver_id,
-        shipment.inspector_id,
-    }
+    allowed = user.role == "operator" or (
+        shipment.includes_inspection(photo.inspection)
+        and user.id in {shipment.owner_id, shipment.driver_id, shipment.inspector_id}
+    )
     if not allowed:
         raise PermissionDenied()
     filename = photo.file.name.rsplit("/", 1)[-1]

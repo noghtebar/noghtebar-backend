@@ -228,7 +228,7 @@ def transition(shipment_id, user, target, note=""):
             raise ValidationError("برای بار حساس، تخصیص متصدی الزامی است.")
         if target in ["in_transit", "completed"]:
             stage = "loading" if target == "in_transit" else "delivery"
-            latest = shipment.inspections.filter(stage=stage).first()
+            latest = shipment.current_inspections.filter(stage=stage).first()
             if not latest or not latest.passed:
                 raise ValidationError("تأیید بازرسی این مرحله الزامی است.")
         if target == "in_transit" and not waybill_is_ready(shipment):
@@ -314,8 +314,8 @@ def issue_waybill(shipment_id, user):
     if not shipment.driver_id:
         raise ValidationError("ابتدا راننده را تخصیص دهید.")
     if shipment.inspector_id or shipment.sensitive or shipment.requires_inspector:
-        latest = shipment.inspections.filter(stage="loading", passed=True).first()
-        if not latest:
+        latest = shipment.current_inspections.filter(stage="loading").first()
+        if not latest or not latest.passed:
             raise ValidationError("تا تأیید بازرسی بارگیری، بارنامه صادر نمی‌شود.")
     shipment.waybill_code = f"{secrets.randbelow(90000) + 10000}"
     shipment.waybill_sent_at = timezone.now()
@@ -463,6 +463,11 @@ def replace_driver(shipment_id, user, reason):
     shipment.waybill_sent_at = None
     shipment.waybill_verified_at = None
     shipment.waybill_photo = None
+    # The legacy flow can issue a waybill while the shipment is still loading.
+    # Invalidate its second representation without deleting any stored photos.
+    Waybill.objects.filter(shipment=shipment).update(
+        code_signed="", sms_sent_at=None, verified_at=None, photo="", photo_name="",
+    )
     notify_one(user_id=former_driver_id, title=f"{shipment.code} · تخصیص لغو شد",
                priority=Notification.Priority.OPERATIONAL)
     shipment.save(
@@ -567,7 +572,7 @@ def scan_alerts(now=None):
     for shipment in Shipment.objects.filter(
         status="loading", inspector__isnull=False, updated_at__lt=cutoff
     ):
-        if not shipment.inspections.filter(stage="loading").exists():
+        if not shipment.current_inspections.filter(stage="loading").exists():
             _open_alert(
                 shipment,
                 "inspector_absent",

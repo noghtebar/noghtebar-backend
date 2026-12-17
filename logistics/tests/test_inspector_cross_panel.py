@@ -19,6 +19,68 @@ def png():
 @override_settings(MEDIA_ROOT=tempfile.gettempdir() + "/alamut-inspector-flow")
 class InspectorAndCrossPanelTests(FreightTests):
     @override_settings(MULTI_APP=False, SECURE_SSL_REDIRECT=False)
+    def test_driver_replacement_scopes_loading_reviews_and_photos_to_new_assignment(self):
+        from logistics.admin_site import inspection_reports
+
+        inspector = self.users["inspector"]
+        previous = User.objects.create_user(username="former", role="driver", phone="09120000199")
+        shipment = self.shipment(status="loading", inspector=inspector, driver=previous)
+        path = f"shipments/{shipment.pk}/"
+        self.as_role("inspector")
+        photo = self.client.post("/api/" + path + "inspection-photos/", {"file": png(), "kind": "cargo"})
+        self.assertEqual(photo.status_code, 200, photo.data)
+        old_id = photo.data["id"]
+        old_url = photo.data["photos"][0]["url"]
+        report = {"stage": "loading", "finalize": True, "seal_number": "OLD"}
+        self.assertEqual(self.post(path + "inspection-report/", report).status_code, 200)
+        self.as_role("operator")
+        self.assertEqual(self.post(path + "replace/", {"reason": "تعویض خودرو"}).status_code, 200)
+        self.assertEqual(self.assign(shipment).status_code, 200)
+        self.as_role("driver")
+        self.assertEqual(self.post(path + "transition/", {"status": "loading"}).status_code, 200)
+        self.assertEqual(self.client.get("/api/" + path).data["inspections"], [])
+        self.assertEqual(self.client.get(old_url).status_code, 403)
+
+        self.as_role("operator")
+        shipment.refresh_from_db()
+        self.assertEqual(inspection_reports(shipment), [])
+        decision = {"decision": "approved", "note": "تأیید گزارش"}
+        self.assertEqual(self.post(f"inspections/{old_id}/decision/", decision).status_code, 400)
+        self.as_role("inspector")
+        new = self.client.post("/api/" + path + "inspection-photos/", {"file": png(), "kind": "cargo"})
+        self.assertEqual(new.status_code, 200, new.data)
+        self.assertNotEqual(new.data["id"], old_id)
+        self.assertEqual(len(new.data["photos"]), 1)
+        self.assertTrue(shipment.inspections.get(pk=old_id).photos.exists())
+        submitted = self.post(path + "inspection-report/", {**report, "seal_number": "NEW"})
+        self.assertEqual(submitted.status_code, 200, submitted.data)
+        self.as_role("operator")
+        self.assertEqual(self.post(f"inspections/{new.data['id']}/decision/", decision).status_code, 200)
+        self.assertEqual(self.post(path + "waybill-issue/", {}).status_code, 200)
+
+    def test_reassignment_requires_fresh_approval_and_waybill_even_for_same_driver(self):
+        shipment = self.shipment(status="loading", inspector=self.users["inspector"], driver=self.users["driver"])
+        path = f"shipments/{shipment.pk}/"
+        self.assertEqual(self.inspection(shipment).status_code, 201)
+        self.assertEqual(self.issue_waybill(shipment).status_code, 200)
+        self.as_role("operator")
+        self.assertEqual(self.post(path + "replace/", {"reason": "تعویض خودرو"}).status_code, 200)
+        self.assertEqual(self.assign(shipment).status_code, 200)
+        self.as_role("driver")
+        result = self.post(path + "transition/", {"status": "loading"})
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertTrue(result.data["destination_locked"])
+        self.assertFalse(result.data["waybill_verified"])
+        self.assertEqual(self.post(path + "transition/", {"status": "in_transit"}).status_code, 400)
+        self.as_role("operator")
+        self.assertEqual(self.post(path + "waybill/", {"action": "send"}).status_code, 400)
+        self.assertEqual(self.post(path + "waybill-issue/", {}).status_code, 400)
+        self.as_role("inspector")
+        photo = self.client.post("/api/" + path + "inspection-photos/", {"file": png(), "kind": "cargo"})
+        self.assertEqual(photo.status_code, 200, photo.data)
+        self.assertEqual(shipment.inspections.count(), 2)
+
+    @override_settings(MULTI_APP=False, SECURE_SSL_REDIRECT=False)
     def test_operator_waybill_form_unlocks_driver_start_only_after_code_and_photo(self):
         driver = self.users["driver"]
         inspector = self.users["inspector"]

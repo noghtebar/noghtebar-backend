@@ -330,7 +330,7 @@ class ShipmentSerializer(LocalizedInputSerializer):
     )
     events = EventSerializer(many=True, read_only=True)
     offers = serializers.SerializerMethodField()
-    inspections = InspectionSerializer(many=True, read_only=True)
+    inspections = serializers.SerializerMethodField()
     documents = DocumentSerializer(many=True, read_only=True)
     locations = serializers.SerializerMethodField()
     recipient_is_self = serializers.BooleanField(required=False, allow_null=True)
@@ -338,6 +338,12 @@ class ShipmentSerializer(LocalizedInputSerializer):
         child=serializers.ChoiceField(choices=list(TRAILER_LABELS)),
         required=False,
     )
+
+    @extend_schema_field(InspectionSerializer(many=True))
+    def get_inspections(self, obj):
+        # Preserve the prefetched collection on list responses.
+        reports = [report for report in obj.inspections.all() if obj.includes_inspection(report)]
+        return InspectionSerializer(reports, many=True, context=self.context).data
 
     @extend_schema_field(LocationSerializer(many=True))
     def get_locations(self, obj):

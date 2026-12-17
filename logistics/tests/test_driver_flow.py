@@ -66,6 +66,16 @@ class DriverFlowTests(TestCase):
         self.assertEqual((shipment.origin_province, shipment.destination_province), ("", ""))
         self.assertEqual((shipment.origin_city_id, shipment.destination_city_id), (None, None))
 
+    def test_pre_release_application_can_insert_owner_photos_after_migrations(self):
+        apps = MigrationLoader(None).project_state(
+            [("logistics", "0026_merge_shipment_defaults_and_dossier")]
+        ).apps
+        old_file = apps.get_model("logistics", "OwnerKycFile")
+        identity = self.users["owner"].owner_identity
+        row = old_file.objects.create(identity_id=identity.pk, slot="document", file="test.png")
+        current = identity.files.get(pk=row.pk)
+        self.assertEqual((current.review_status, current.review_note), ("", ""))
+
     def test_owner_can_register_a_shipment_for_their_own_account(self):
         owner = self.users["owner"]
         payload = self.payload(

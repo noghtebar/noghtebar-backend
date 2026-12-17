@@ -178,7 +178,7 @@ def issue_waybill(user, shipment_id):
         raise ValidationError("بارنامه بعد از رسیدن راننده به بارگیری صادر می‌شود.")
     if not shipment.driver_id:
         raise ValidationError("ابتدا راننده را تخصیص دهید.")
-    latest = shipment.inspections.filter(stage="loading").first()
+    latest = shipment.current_inspections.filter(stage="loading").first()
     if not latest or not latest.passed:
         raise ValidationError("ابتدا بازرسی بارگیری باید تأیید شود.")
     code = f"{secrets.randbelow(10000):04d}"

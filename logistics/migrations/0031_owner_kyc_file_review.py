@@ -13,11 +13,11 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name='ownerkycfile',
             name='review_note',
-            field=models.CharField(blank=True, default='', max_length=500),
+            field=models.CharField(blank=True, db_default='', default='', max_length=500),
         ),
         migrations.AddField(
             model_name='ownerkycfile',
             name='review_status',
-            field=models.CharField(blank=True, choices=[('pending', 'در انتظار بررسی'), ('approved', 'تأیید شده'), ('rejected', 'نیازمند اصلاح')], default='', max_length=8),
+            field=models.CharField(blank=True, choices=[('pending', 'در انتظار بررسی'), ('approved', 'تأیید شده'), ('rejected', 'نیازمند اصلاح')], db_default='', default='', max_length=8),
         ),
     ]

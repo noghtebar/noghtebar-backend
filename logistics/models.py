@@ -419,6 +419,17 @@ class Shipment(models.Model):
             ),
         ]
 
+    @property
+    def current_inspections(self):
+        # replace_driver records the boundary even when the same driver returns.
+        reports = self.inspections.all()
+        if self.driver_chat_started_at:
+            reports = reports.filter(created_at__gt=self.driver_chat_started_at)
+        return reports
+
+    def includes_inspection(self, report):
+        return not self.driver_chat_started_at or report.created_at > self.driver_chat_started_at
+
     def __str__(self):
         return self.title
 
@@ -856,8 +867,8 @@ class OwnerKycFile(models.Model):
     )
     slot = models.CharField(max_length=20, choices=Slot.choices, verbose_name="بخش")
     file = models.FileField(upload_to=owner_kyc_path, verbose_name="فایل")
-    review_status = models.CharField(max_length=8, choices=Review.choices, blank=True, default="")
-    review_note = models.CharField(max_length=500, blank=True, default="")
+    review_status = models.CharField(max_length=8, choices=Review.choices, blank=True, default="", db_default="")
+    review_note = models.CharField(max_length=500, blank=True, default="", db_default="")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="زمان ثبت")
 
     class Meta:

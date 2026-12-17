@@ -113,8 +113,10 @@ def inspection_status(shipment):
 
 
 def can_review_inspection(report, shipment, operator_decided):
-    return inspection_status(shipment) in INSPECTION_STATUSES.get(report.stage, ()) and (
-        report.decision == "pending" or not operator_decided
+    return (
+        shipment.includes_inspection(report)
+        and inspection_status(shipment) in INSPECTION_STATUSES.get(report.stage, ())
+        and (report.decision == "pending" or not operator_decided)
     )
 
 
@@ -162,7 +164,7 @@ def assign_inspector(user, shipment_id, inspector_id):
 
 def _open_inspection(shipment, user, stage):
     report = (
-        shipment.inspections.filter(stage=stage, decision="pending").order_by("-id").first()
+        shipment.current_inspections.filter(stage=stage, decision="pending").order_by("-id").first()
     )
     if report:
         return report
@@ -208,7 +210,7 @@ def save_inspection_photo(user, shipment_id, uploaded, kind, photo_id=None):
     stage = "delivery" if status in ("near_destination", "delivered") else "loading"
     if status not in INSPECTION_STATUSES[stage]:
         raise ValidationError("وضعیت بار با مرحله بازرسی مطابقت ندارد.")
-    latest = shipment.inspections.filter(stage=stage).order_by("-id").first()
+    latest = shipment.current_inspections.filter(stage=stage).order_by("-id").first()
     if latest and latest.passed:
         raise ValidationError("این گزارش قبلاً تأیید شده است.")
     report = _open_inspection(shipment, user, stage)
@@ -238,7 +240,7 @@ def save_inspection_report(user, shipment_id, payload):
     if status not in INSPECTION_STATUSES[stage]:
         raise ValidationError("وضعیت بار با مرحله بازرسی مطابقت ندارد.")
     finalize = payload.get("finalize") in [True, "true", "1", 1]
-    latest = shipment.inspections.filter(stage=stage).order_by("-id").first()
+    latest = shipment.current_inspections.filter(stage=stage).order_by("-id").first()
     if latest and latest.passed:
         if finalize:
             return latest
@@ -357,7 +359,7 @@ def decide_inspection(user, inspection_id, decision, note, item_reviews=None):
     if (
         not can_review_inspection(report, shipment, decided)
         or (report.decision == "pending" and not inspection_was_submitted(report))
-        or shipment.inspections.filter(stage=report.stage, pk__gt=report.pk).exists()
+        or shipment.current_inspections.filter(stage=report.stage, pk__gt=report.pk).exists()
     ):
         raise ValidationError("این گزارش دیگر در مرحلهٔ بررسی اپراتور نیست.")
     if item_reviews is not None:

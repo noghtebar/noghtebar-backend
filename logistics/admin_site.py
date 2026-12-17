@@ -82,7 +82,7 @@ def operations_for(queryset, selected, limit=50):
 
 
 def inspection_reports(shipment, report_id=None):
-    reports = shipment.inspections.select_related("inspector").prefetch_related("photos")
+    reports = shipment.current_inspections.select_related("inspector").prefetch_related("photos")
     if report_id is not None:
         reports = reports.filter(pk=report_id)
     reports = list(reports)
@@ -516,7 +516,7 @@ class AlamutAdminSite(admin.AdminSite):
                     from .driver_flow import reveal_code
 
                     waybill = getattr(shipment, "waybill", None)
-                    loading_report = shipment.inspections.filter(stage="loading").first()
+                    loading_report = shipment.current_inspections.filter(stage="loading").first()
                     shipment.can_issue_waybill = (
                         shipment.status in ("arrived_pickup", "loading", "waybill")
                         and shipment.driver_id and loading_report and loading_report.passed

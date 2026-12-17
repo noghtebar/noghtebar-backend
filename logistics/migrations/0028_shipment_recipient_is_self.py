@@ -2,7 +2,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-    dependencies = [("logistics", "0026_merge_shipment_defaults_and_dossier")]
+    dependencies = [("logistics", "0027_inspection_item_reviews")]
 
     operations = [
         migrations.AddField(

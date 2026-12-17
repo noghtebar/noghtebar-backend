@@ -488,6 +488,10 @@ class Inspection(models.Model):
         max_length=500, blank=True, default="", verbose_name="یادداشت تصمیم"
     )
     checklist = models.JSONField(default=list, blank=True, verbose_name="چک‌لیست")
+    item_reviews = models.JSONField(
+        default=dict, db_default=models.Func(function="JSON_OBJECT", output_field=models.JSONField()),
+        blank=True, verbose_name="تصمیم‌های موردی بازرسی",
+    )
     weight_empty = models.DecimalField(
         max_digits=8, decimal_places=2, null=True, blank=True, verbose_name="وزن خالی"
     )

@@ -14,6 +14,9 @@ from django.contrib.staticfiles.handlers import ASGIStaticFilesHandler
 from django.urls import path
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+# ASGI uses a separate thread context per request. Keeping those connections
+# alive exhausts MySQL during bursts of panel and notification refreshes.
+settings.DATABASES["default"]["CONN_MAX_AGE"] = 0
 django_application = get_asgi_application()
 if settings.DEBUG:
     django_application = ASGIStaticFilesHandler(django_application)

@@ -24,6 +24,8 @@ ROLE_ORIGINS = {
     }.items()
 }
 SUPPORT_PHONE = os.getenv("SUPPORT_PHONE", "09915051383")
+ROAD_ROUTING_URL = os.getenv("ROAD_ROUTING_URL", "").rstrip("/")
+ROAD_ROUTING_PROFILE = os.getenv("ROAD_ROUTING_PROFILE", "driving")
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "")
 if not SECRET_KEY:
     if not DEBUG:
@@ -77,6 +79,7 @@ if os.getenv("DB_ENGINE", "mysql") == "sqlite":
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": BASE_DIR / "db.sqlite3",
+            "OPTIONS": {"transaction_mode": "IMMEDIATE", "timeout": 15},
         }
     }
 else:

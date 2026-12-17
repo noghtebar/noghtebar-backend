@@ -143,6 +143,15 @@ class Vehicle(models.Model):
         return self.plate
 
 
+class DraftPhoto(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(User, on_delete=models.CASCADE)
+    purpose = models.CharField(max_length=16)
+    name = models.CharField(max_length=180)
+    content = models.BinaryField()
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+
 def tracking_code():
     return "AL-" + uuid.uuid4().hex[:10].upper()
 
@@ -211,6 +220,7 @@ class Shipment(models.Model):
         max_length=1000, blank=True, verbose_name="نشانی مقصد"
     )
     recipient_name = models.CharField(max_length=100, verbose_name="نام گیرنده")
+    recipient_is_self = models.BooleanField(null=True, blank=True, verbose_name="گیرنده صاحب بار است")
     recipient_phone = models.CharField(
         max_length=11,
         validators=[RegexValidator(MOBILE_PATTERN)],
@@ -497,6 +507,10 @@ class Inspection(models.Model):
         max_length=500, blank=True, default="", verbose_name="یادداشت تصمیم"
     )
     checklist = models.JSONField(default=list, blank=True, verbose_name="چک‌لیست")
+    item_reviews = models.JSONField(
+        default=dict, db_default=models.Func(function="JSON_OBJECT", output_field=models.JSONField()),
+        blank=True, verbose_name="تصمیم‌های موردی بازرسی",
+    )
     weight_empty = models.DecimalField(
         max_digits=8, decimal_places=2, null=True, blank=True, verbose_name="وزن خالی"
     )
@@ -518,13 +532,13 @@ class Inspection(models.Model):
     discrepancies = models.JSONField(default=list, blank=True, verbose_name="مغایرت‌ها")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="زمان ثبت")
 
+    def __str__(self):
+        return f"بازرسی {self.get_stage_display()} محمولهٔ {self.shipment.title} ({self.shipment.code})"
+
     class Meta:
         verbose_name = "بازرسی"
         verbose_name_plural = "بازرسی‌ها"
         ordering = ["-created_at"]
-
-    def __str__(self):
-        return f"بازرسی {self.pk}"
 
 
 def document_path(instance, filename):
@@ -544,6 +558,10 @@ class Document(models.Model):
     name = models.CharField(max_length=180, verbose_name="نام سند")
     file = models.FileField(upload_to=document_path, verbose_name="فایل")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="زمان ثبت")
+
+    @property
+    def is_image(self):
+        return self.file.name.lower().endswith((".jpg", ".jpeg", ".png"))
 
     class Meta:
         verbose_name = "سند بار"
@@ -804,6 +822,7 @@ class OwnerIdentity(models.Model):
     )
     note = models.CharField(max_length=500, blank=True, verbose_name="یادداشت بررسی")
     first_seen_at = models.DateTimeField(null=True, blank=True, editable=False)
+    submitted_at = models.DateTimeField(null=True, blank=True, editable=False, verbose_name="زمان ارسال پرونده")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="آخرین تغییر")
 
     class Meta:
@@ -824,6 +843,11 @@ class OwnerKycFile(models.Model):
         DOCUMENT = "document", "مدرک"
         SELFIE = "selfie", "سلفی با مدرک"
 
+    class Review(models.TextChoices):
+        PENDING = "pending", "در انتظار بررسی"
+        APPROVED = "approved", "تأیید شده"
+        REJECTED = "rejected", "نیازمند اصلاح"
+
     identity = models.ForeignKey(
         OwnerIdentity,
         on_delete=models.CASCADE,
@@ -832,6 +856,8 @@ class OwnerKycFile(models.Model):
     )
     slot = models.CharField(max_length=20, choices=Slot.choices, verbose_name="بخش")
     file = models.FileField(upload_to=owner_kyc_path, verbose_name="فایل")
+    review_status = models.CharField(max_length=8, choices=Review.choices, blank=True, default="")
+    review_note = models.CharField(max_length=500, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="زمان ثبت")
 
     class Meta:

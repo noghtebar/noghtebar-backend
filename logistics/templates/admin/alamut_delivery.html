@@ -1,4 +1,5 @@
 {% extends "admin/base_site.html" %}
+{% load alamut_display %}
 {% block content %}
 <h2>صف تحویل</h2>
 <table>
@@ -15,7 +16,7 @@
 <p>{{ overdue }} اعلان از مهلت گذشته است.</p>
 <ul>
 {% for notice in awaiting %}
-  <li>{{ notice.user }} · {{ notice.title }} · مهلت {{ notice.acknowledge_by|date:"Y/m/d H:i" }}</li>
+  <li>{{ notice.user }} · {{ notice.title }} · مهلت {{ notice.acknowledge_by|jalali_time }}</li>
 {% empty %}
   <li>اعلان فوری در انتظار تأیید وجود ندارد.</li>
 {% endfor %}
@@ -23,7 +24,7 @@
 <h2>تأییدهای اخیر</h2>
 <ul>
 {% for notice in confirmed %}
-  <li>{{ notice.user }} · {{ notice.title }} · {{ notice.acknowledged_at|date:"Y/m/d H:i" }}</li>
+  <li>{{ notice.user }} · {{ notice.title }} · {{ notice.acknowledged_at|jalali_time }}</li>
 {% empty %}
   <li>هنوز تأییدی ثبت نشده است.</li>
 {% endfor %}

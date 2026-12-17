@@ -27,9 +27,11 @@ from .input_validation import (
     normalize_phone,
 )
 from .vehicle_matching import vehicle_standard
+from .verification_order import DRIVER_CASE_TIME, dossier_order
 from .models import (
     AuditLog,
     AccountSecurity,
+    AuditLog,
     DriverProfile,
     Incident,
     Invoice,
@@ -41,6 +43,7 @@ from .models import (
     Ticket,
     User,
 )
+from .inspector_flow import can_assign_inspector, can_review_inspection, inspection_review_rows
 from .realtime import notify_one
 from .services import TRANSITIONS, audit
 
@@ -53,7 +56,7 @@ OPERATION_MODELS = {
     "ticket": (Ticket, None),
 }
 OPERATION_ACTIONS = {
-    "shipment": {"transition", "assign", "replace"},
+    "shipment": {"transition", "assign", "assign_inspector", "replace", "inspection_decision", "waybill_issue", "waybill_photo"},
     "incident": {"resolve"},
     "invoice": {"payment"},
     "lead": {"activity"},
@@ -76,6 +79,25 @@ def operation_url(model_name, pk):
 
 def operations_for(queryset, selected, limit=50):
     return queryset.filter(pk=selected.pk) if selected is not None else queryset[:limit]
+
+
+def inspection_reports(shipment, report_id=None):
+    reports = shipment.inspections.select_related("inspector").prefetch_related("photos")
+    if report_id is not None:
+        reports = reports.filter(pk=report_id)
+    reports = list(reports)
+    audit_entries = AuditLog.objects.filter(object_id__in=[str(report.pk) for report in reports]).filter(
+        Q(action="inspection.decision") | Q(action="inspection.report", detail__finalize=True),
+    ).order_by().values_list("action", "object_id").distinct()
+    submitted = set()
+    decided = set()
+    for action, object_id in audit_entries:
+        (decided if action == "inspection.decision" else submitted).add(object_id)
+    return [
+        (report, can_review_inspection(report, shipment, str(report.pk) in decided))
+        for report in reports
+        if report.decision != "pending" or str(report.pk) in submitted
+    ]
 
 
 class OperatorLoginForm(AdminAuthenticationForm):
@@ -114,9 +136,9 @@ class OperatorLoginForm(AdminAuthenticationForm):
             raise forms.ValidationError(str(detail)) from error
 
 
-def call_api(user, api_path, data=None, method="post"):
+def call_api(user, api_path, data=None, method="post", *, format="json"):
     """Call the same role and capability checked action after the outer CSRF check."""
-    request = getattr(APIRequestFactory(), method)(api_path, data, format="json")
+    request = getattr(APIRequestFactory(), method)(api_path, data, format=format)
     force_authenticate(request, user=user)
     match = resolve(api_path)
     return match.func(request, *match.args, **match.kwargs)
@@ -281,8 +303,8 @@ class AlamutAdminSite(admin.AdminSite):
                 **row, "age_seconds": max(0, int((now - row["oldest"]).total_seconds())),
             } for row in kinds],
             "overdue": awaiting.filter(acknowledge_by__lte=now).count(),
-            "awaiting": awaiting.order_by("acknowledge_by")[:50],
-            "confirmed": urgent.filter(acknowledged_at__isnull=False).order_by("-acknowledged_at")[:25],
+            "awaiting": awaiting.order_by("-created_at", "-pk")[:50],
+            "confirmed": urgent.filter(acknowledged_at__isnull=False).order_by("-acknowledged_at", "-pk")[:25],
         })
 
     def driver_map(self, request):
@@ -350,6 +372,7 @@ class AlamutAdminSite(admin.AdminSite):
         caps = request.user.capabilities
         section = request.GET.get("section")
         selected = None
+        inspection_input = None
         return_to = reverse("admin:alamut_operations")
         if section is not None:
             if section not in OPERATION_MODELS:
@@ -377,6 +400,7 @@ class AlamutAdminSite(admin.AdminSite):
                 endpoints = {
                     "transition": f"/api/shipments/{identifier}/transition/",
                     "assign": f"/api/shipments/{identifier}/assign/",
+                    "assign_inspector": f"/api/shipments/{identifier}/assign-inspector/",
                     "replace": f"/api/shipments/{identifier}/replace/",
                     "payment": f"/api/invoices/{identifier}/payments/",
                     "reply": f"/api/tickets/{identifier}/reply/",
@@ -384,21 +408,57 @@ class AlamutAdminSite(admin.AdminSite):
                     "activity": f"/api/crm/leads/{identifier}/activity/",
                     "review": f"/api/drivers/{identifier}/review/",
                     "resolve": f"/api/incidents/{identifier}/resolve/",
+                    "waybill_issue": f"/api/shipments/{identifier}/waybill-issue/",
+                    "waybill_photo": f"/api/shipments/{identifier}/waybill-photo/",
                 }
-                if action not in endpoints:
-                    raise forms.ValidationError("عملیات معتبر انتخاب کنید.")
                 if selected and (selected.pk != identifier or action not in OPERATION_ACTIONS[section]):
                     raise forms.ValidationError("عملیات با رکورد انتخاب‌شده مطابقت ندارد.")
+                if action in ("waybill_issue", "waybill_photo") and section != "shipment":
+                    raise PermissionDenied
+                if action == "inspection_decision":
+                    report_id = forms.IntegerField(min_value=1).clean(payload.get("inspection"))
+                    reports = inspection_reports(selected, report_id) if section == "shipment" else []
+                    if not reports or not reports[0][1]:
+                        raise forms.ValidationError("گزارش بازرسی منتظر بررسی برای این محموله پیدا نشد.")
+                    if payload.get("review_mode") == "final" and not payload.get("decision"):
+                        raise forms.ValidationError("تصمیم نهایی گزارش بازرسی را انتخاب کنید.")
+                    endpoint = f"/api/inspections/{report_id}/decision/"
+                    payload = {
+                        "decision": "" if payload.get("review_mode") == "items" else payload.get("decision"),
+                        "note": payload.get("note"),
+                        "item_reviews": {
+                            key.removeprefix("item_review_"): value
+                            for key, value in payload.items()
+                            if key.startswith("item_review_") and value != payload.get("previous_" + key, "")
+                        },
+                    }
+                else:
+                    endpoint = endpoints.get(action)
+                    if endpoint is None:
+                        raise forms.ValidationError("عملیات معتبر انتخاب کنید.")
                 if action == "review":
                     payload = review_payload(request.POST)
-                result = call_api(request.user, endpoints[action], payload)
-                if result.status_code < 400:
-                    messages.success(request, "عملیات ثبت شد.")
+                if action == "inspection_decision" and payload["decision"] and len((payload["note"] or "").strip()) < 3:
+                    inspection_input = {
+                        "id": report_id, "decision": payload["decision"],
+                        "note": payload["note"] or "", "items": payload["item_reviews"],
+                    }
+                elif action == "waybill_photo":
+                    uploaded = request.FILES.get("file")
+                    if uploaded is None:
+                        raise forms.ValidationError("فایل بارنامه را انتخاب کنید.")
+                    result = call_api(request.user, endpoint, {"file": uploaded}, format="multipart")
                 else:
-                    messages.error(request, json.dumps(result.data, ensure_ascii=False))
+                    result = call_api(request.user, endpoint, payload)
+                if inspection_input is None:
+                    if result.status_code < 400:
+                        messages.success(request, "عملیات ثبت شد.")
+                    else:
+                        messages.error(request, json.dumps(result.data, ensure_ascii=False))
+                    return redirect(return_to)
             except forms.ValidationError as error:
                 messages.error(request, " · ".join(error.messages))
-            return redirect(return_to)
+                return redirect(return_to)
 
         from .operations import profile_data
 
@@ -447,17 +507,37 @@ class AlamutAdminSite(admin.AdminSite):
                         ),
                     )
                 )
-                .order_by("-id"), selected,
+                .order_by("-created_at", "-pk"), selected,
             ))
             status_labels = dict(Shipment.Status.choices)
             for shipment in shipments:
+                shipment.can_assign_inspector = can_assign_inspector(shipment)
+                if selected:
+                    from .driver_flow import reveal_code
+
+                    waybill = getattr(shipment, "waybill", None)
+                    loading_report = shipment.inspections.filter(stage="loading").first()
+                    shipment.can_issue_waybill = (
+                        shipment.status in ("arrived_pickup", "loading", "waybill")
+                        and shipment.driver_id and loading_report and loading_report.passed
+                    )
+                    shipment.waybill_code_display = reveal_code(waybill.code_signed) if waybill and waybill.sms_sent_at and not waybill.verified_at else ""
                 shipment.operation_statuses = [
                     (target, status_labels[target])
-                    for target, (source, roles) in TRANSITIONS.items()
-                    if source == shipment.status and "operator" in roles
+                    for target, (source_statuses, roles) in TRANSITIONS.items()
+                    if shipment.status in source_statuses and "operator" in roles and target != "waybill"
                 ]
                 if shipment.status in ("pending", "approved", "assigned"):
                     shipment.operation_statuses.append(("cancelled", status_labels["cancelled"]))
+        inspection_reviews = []
+        if section == "shipment":
+            for report, can_review in inspection_reports(selected):
+                rows = inspection_review_rows(report)
+                if inspection_input and report.pk == inspection_input["id"]:
+                    report.form_input = inspection_input
+                for row in rows:
+                    row["selected"] = getattr(report, "form_input", {}).get("items", {}).get(row["key"], row["decision"])
+                inspection_reviews.append((report, rows, can_review))
         context = {
             **self.each_context(request),
             "title": f"عملیات {selected._meta.verbose_name} · {selected}" if selected else "عملیات و پیگیری حمل",
@@ -472,17 +552,18 @@ class AlamutAdminSite(admin.AdminSite):
             "inspectors": User.objects.filter(role="inspector", is_active=True)
             if shipments
             else [],
-            "queue": DriverProfile.objects.select_related("user").filter(
-                status="submitted"
-            )
+            "inspection_reviews": inspection_reviews,
+            "queue": DriverProfile.objects.select_related("user")
+            .filter(status="submitted")
+            .order_by(*dossier_order("submitted", DRIVER_CASE_TIME))
             if not selected and "verification" in caps
             else [],
-            "invoices": operations_for(Invoice.objects.select_related("shipment").order_by("-id"), selected)
+            "invoices": operations_for(Invoice.objects.select_related("shipment").order_by("-created_at", "-pk"), selected)
             if "finance" in caps and section in (None, "invoice")
             else [],
-            "leads": operations_for(Lead.objects.order_by("-id"), selected)
+            "leads": operations_for(Lead.objects.order_by("-created_at", "-pk"), selected)
             if "crm" in caps and section in (None, "lead") else [],
-            "tickets": operations_for(Ticket.objects.prefetch_related("messages__author").order_by("-id"), selected)
+            "tickets": operations_for(Ticket.objects.prefetch_related("messages__author").order_by("-created_at", "-pk"), selected)
             if section in (None, "ticket") else [],
             "review": review,
             "monitoring": monitoring,

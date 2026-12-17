@@ -1,5 +1,6 @@
 import secrets
 from datetime import timedelta
+from hashlib import sha256
 from math import asin, cos, radians, sin, sqrt
 from django.db import transaction
 from django.utils import timezone
@@ -42,6 +43,11 @@ def audit(user, action, obj, detail=None):
 
 def dossier_locked(case):
     return bool(case and (case.first_seen_at or case.status in ("approved", "rejected")))
+
+
+def versioned_file_url(path, file):
+    version = sha256(file.name.encode()).hexdigest()[:16]
+    return f"{path}?v={version}"
 
 
 DOSSIER_LOCKED_MESSAGE = "ویرایش پرونده بسته است. برای اصلاح اطلاعات از مرکز پشتیبانی پیام بفرستید."
@@ -169,6 +175,11 @@ TRANSITIONS = {
 
 @transaction.atomic
 def transition(shipment_id, user, target, note=""):
+    if target == "waybill":
+        from .driver_flow import issue_waybill as issue_trip_waybill
+
+        issue_trip_waybill(user, shipment_id)
+        return Shipment.objects.get(pk=shipment_id)
     shipment = Shipment.objects.select_for_update().get(pk=shipment_id)
     if user.role == "owner" and shipment.owner_id != user.pk:
         raise PermissionDenied()
@@ -200,8 +211,14 @@ def transition(shipment_id, user, target, note=""):
             raise PermissionDenied("مجوز این تغییر وضعیت را ندارید.")
         if shipment.status not in rule[0]:
             raise ValidationError("ترتیب مراحل حمل رعایت نشده است.")
-        if target == "arrived_pickup" and shipment.status == "on_hold" and user.role != "operator":
-            raise PermissionDenied("خروج از توقف بازرسی فقط توسط اپراتور انجام می‌شود.")
+        if target == "arrived_pickup" and shipment.status == "on_hold":
+            if user.role != "operator":
+                raise PermissionDenied("خروج از توقف بازرسی فقط توسط اپراتور انجام می‌شود.")
+            if shipment.hold_resume and shipment.hold_resume != target:
+                raise ValidationError("ابتدا توقف بار را در همان مرحله رفع کنید.")
+            shipment.hold_resume = ""
+        if target == "on_hold":
+            shipment.hold_resume = shipment.status
         if (
             (target in {"en_route_pickup", "in_transit"}
              or (target == "arrived_pickup" and shipment.status == "assigned"))
@@ -223,7 +240,7 @@ def transition(shipment_id, user, target, note=""):
     was_offered = shipment.status == "approved"
     shipment.status = target
     shipment.save(
-        update_fields=["status", "updated_at", "cancel_reason", "delivery_otp"]
+        update_fields=["status", "updated_at", "cancel_reason", "delivery_otp", "hold_resume"]
     )
     if target == "approved" and shipment.offer_expires_at is None:
         shipment.offer_expires_at = timezone.now() + timedelta(hours=6)

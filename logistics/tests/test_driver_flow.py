@@ -2,6 +2,7 @@ import json
 import tempfile
 from datetime import timedelta
 from io import BytesIO
+from unittest.mock import patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db.migrations.loader import MigrationLoader
@@ -32,6 +33,24 @@ class DriverFlowTests(TestCase):
     shipment = FreightTests.shipment
     post = FreightTests.post
     inspection = FreightTests.inspection
+
+    @override_settings(ROAD_ROUTING_URL="https://routing.example", ROAD_ROUTING_PROFILE="truck")
+    @patch("logistics.road_routing.urlopen")
+    def test_driver_detail_uses_cached_road_distance_and_duration(self, request_route):
+        request_route.return_value.__enter__.return_value = BytesIO(
+            b'{"code":"Ok","routes":[{"distance":907340,"duration":30600}]}'
+        )
+        shipment = self.shipment(status="assigned", driver=self.users["driver"])
+        self.as_role("driver")
+        path = f"/api/shipments/{shipment.pk}/"
+        detail = self.client.get(path)
+        self.assertEqual(detail.status_code, 200, detail.data)
+        self.assertEqual(detail.data["route_km"], 907.3)
+        self.assertEqual(detail.data["eta_minutes"], 510)
+        self.assertEqual(self.client.get(path).data["eta_minutes"], 510)
+        request_route.assert_called_once()
+        self.assertIn("/route/v1/truck/", request_route.call_args.args[0])
+
     def test_pre_release_application_can_insert_after_shipment_migrations(self):
         previous_apps = MigrationLoader(None).project_state(
             [("logistics", "0023_merge_admin_sms_and_user_session")]

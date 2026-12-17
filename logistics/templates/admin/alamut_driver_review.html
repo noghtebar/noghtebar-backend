@@ -1,4 +1,5 @@
 {% extends "admin/base_site.html" %}
+{% load alamut_display %}
 {% block breadcrumbs %}
 <nav class="breadcrumbs" aria-label="مسیر صفحه">
     <a href="{% url 'admin:index' %}">پیشخوان</a> ›
@@ -13,7 +14,7 @@
         <span class="alamut-status" data-status="{{ profile.status }}">{{ profile.get_status_display }}</span>
         <span>زمان پرونده
             {% with stamp=profile.submitted_at|default_if_none:profile.updated_at %}
-                <time data-jalali datetime="{{ stamp|date:'c' }}">{{ stamp }}</time>
+                {{ stamp|jalali_time }}
             {% endwith %}
         </span>
         {% if profile.reviewed_by %}<span>بررسی‌کننده: {{ profile.reviewed_by }}</span>{% endif %}
@@ -30,7 +31,7 @@
                 {% if driver.email %}<div class="alamut-edit-row"><dt class="visually-hidden">ایمیل</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=user_email#id_user_email" aria-label="اصلاح ایمیل"><span><small>ایمیل</small><br><bdi>{{ driver.email }}</bdi></span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>{% endif %}
                 {% if driver.company %}<div class="alamut-edit-row"><dt class="visually-hidden">شرکت</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=user_company#id_user_company" aria-label="اصلاح شرکت"><span><small>شرکت</small><br>{{ driver.company }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>{% endif %}
                 <div class="alamut-edit-row"><dt class="visually-hidden">کد ملی</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=profile_national_id#id_profile_national_id" aria-label="اصلاح کد ملی"><span><small>کد ملی</small><br><bdi>{{ profile.national_id|default:"—" }}</bdi></span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
-                <div class="alamut-edit-row"><dt class="visually-hidden">تاریخ تولد</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=profile_birth_date#id_profile_birth_date" aria-label="اصلاح تاریخ تولد"><span><small>تاریخ تولد</small><br>{{ profile.birth_date|default_if_none:"—" }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
+                <div class="alamut-edit-row"><dt class="visually-hidden">تاریخ تولد</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=profile_birth_date#id_profile_birth_date" aria-label="اصلاح تاریخ تولد"><span><small>تاریخ تولد</small><br>{{ profile.birth_date|jalali_time|default_if_none:"—" }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
                 <div class="alamut-edit-row"><dt class="visually-hidden">نام فرد تماس اضطراری</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=profile_emergency_name#id_profile_emergency_name" aria-label="اصلاح نام فرد تماس اضطراری"><span><small>نام فرد تماس اضطراری</small><br>{{ profile.emergency_name|default:"—" }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
                 <div class="alamut-edit-row"><dt class="visually-hidden">شمارهٔ تماس اضطراری</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=profile_emergency_phone#id_profile_emergency_phone" aria-label="اصلاح شمارهٔ تماس اضطراری"><span><small>شمارهٔ تماس اضطراری</small><br><bdi>{{ profile.emergency_phone|default:"—" }}</bdi></span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
                 <div class="alamut-edit-row"><dt class="visually-hidden">نشانی</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=profile_address#id_profile_address" aria-label="اصلاح نشانی"><span><small>نشانی</small><br>{{ profile.address|default:"—"|linebreaksbr }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
@@ -40,8 +41,8 @@
             <h2>خودرو و اعتبار مدارک</h2>
             <dl class="alamut-details">
                 <div class="alamut-edit-row"><dt class="visually-hidden">نوع خودرو</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=vehicle_kind#id_vehicle_kind" aria-label="اصلاح نوع خودرو"><span><small>نوع خودرو</small><br>{{ vehicle.get_kind_display|default:"—" }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
-                <div class="alamut-edit-row"><dt class="visually-hidden">نوع کشنده</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=vehicle_tractor_type#id_vehicle_tractor_type" aria-label="اصلاح نوع کشنده"><span><small>نوع کشنده</small><br>{{ vehicle.tractor_type|default:"ثبت نشده" }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
-                <div class="alamut-edit-row"><dt class="visually-hidden">نوع گاری</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=vehicle_trailer_type#id_vehicle_trailer_type" aria-label="اصلاح نوع گاری"><span><small>نوع گاری</small><br>{{ vehicle.trailer_type|default:"ثبت نشده" }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
+                <div class="alamut-edit-row"><dt class="visually-hidden">نوع کشنده</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=vehicle_tractor_type#id_vehicle_tractor_type" aria-label="اصلاح نوع کشنده"><span><small>نوع کشنده</small><br>{{ vehicle.tractor_type|tractor_label|default:"ثبت نشده" }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
+                <div class="alamut-edit-row"><dt class="visually-hidden">نوع گاری</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=vehicle_trailer_type#id_vehicle_trailer_type" aria-label="اصلاح نوع گاری"><span><small>نوع گاری</small><br>{{ vehicle.trailer_type|trailer_label|default:"ثبت نشده" }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
                 <div class="alamut-edit-row"><dt class="visually-hidden">شمارهٔ هوشمند</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=vehicle_smart_card_number#id_vehicle_smart_card_number" aria-label="اصلاح شمارهٔ هوشمند"><span><small>شمارهٔ هوشمند</small><br><bdi>{{ vehicle.smart_card_number|default:"—" }}</bdi></span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
                 <div class="alamut-edit-row"><dt class="visually-hidden">پلاک</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=vehicle_plate#id_vehicle_plate" aria-label="اصلاح پلاک"><span><small>پلاک</small><br><bdi>{{ vehicle.plate|default:"—" }}</bdi></span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
                 <div class="alamut-edit-row"><dt class="visually-hidden">ظرفیت ثبت‌شدهٔ این خودرو (تن)</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=vehicle_capacity#id_vehicle_capacity" aria-label="اصلاح ظرفیت ثبت‌شدهٔ این خودرو (تن)"><span><small>ظرفیت ثبت‌شدهٔ این خودرو (تن)</small><br>{{ vehicle.capacity|default_if_none:"—"|default:"—" }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
@@ -52,8 +53,8 @@
                     {% if vehicle_standard.heightCm %}<dt>ارتفاع استاندارد (سانتی‌متر)</dt><dd>{{ vehicle_standard.heightCm }}</dd>{% endif %}
                 {% endif %}
                 <div class="alamut-edit-row"><dt class="visually-hidden">شمارهٔ گواهینامه</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=profile_license_number#id_profile_license_number" aria-label="اصلاح شمارهٔ گواهینامه"><span><small>شمارهٔ گواهینامه</small><br><bdi>{% if profile.license_number %}{{ profile.license_number }}{% else %}{{ vehicle.license_number|default:"—" }}{% endif %}</bdi></span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
-                <div class="alamut-edit-row"><dt class="visually-hidden">پایان اعتبار گواهینامه</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=profile_license_expiry#id_profile_license_expiry" aria-label="اصلاح پایان اعتبار گواهینامه"><span><small>پایان اعتبار گواهینامه</small><br>{{ profile.license_expiry|default_if_none:"—" }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
-                <div class="alamut-edit-row"><dt class="visually-hidden">پایان اعتبار بیمه‌نامه</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=profile_insurance_expiry#id_profile_insurance_expiry" aria-label="اصلاح پایان اعتبار بیمه‌نامه"><span><small>پایان اعتبار بیمه‌نامه</small><br>{{ profile.insurance_expiry|default_if_none:"—" }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
+                <div class="alamut-edit-row"><dt class="visually-hidden">پایان اعتبار گواهینامه</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=profile_license_expiry#id_profile_license_expiry" aria-label="اصلاح پایان اعتبار گواهینامه"><span><small>پایان اعتبار گواهینامه</small><br>{{ profile.license_expiry|jalali_time|default_if_none:"—" }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
+                <div class="alamut-edit-row"><dt class="visually-hidden">پایان اعتبار بیمه‌نامه</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=profile_insurance_expiry#id_profile_insurance_expiry" aria-label="اصلاح پایان اعتبار بیمه‌نامه"><span><small>پایان اعتبار بیمه‌نامه</small><br>{{ profile.insurance_expiry|jalali_time|default_if_none:"—" }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
                 {% for label, value in vehicle_specs %}
                 <div class="alamut-edit-row"><dt class="visually-hidden">{{ label }}</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=vehicle_specs#id_vehicle_specs" aria-label="اصلاح {{ label }}"><span><small>{{ label }}</small><br>{{ value }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
                 {% endfor %}
@@ -68,17 +69,25 @@
             {% for group in document_groups %}
             <section class="alamut-document-group" aria-labelledby="driver-{{ group.id }}-title">
                 <h3 id="driver-{{ group.id }}-title">{{ group.title }}</h3>
+                {% if group.items %}
+                <div class="alamut-table-wrap">
+                <table class="alamut-details alamut-documents">
+                    <thead><tr><th scope="col">مدرک و وضعیت</th>
+                    {% if can_review %}<th scope="col">نتیجهٔ بررسی</th><th scope="col">دلیل رد یا یادداشت</th>{% endif %}
+                    </tr></thead>
+                    <tbody>
                 {% for item in group.items %}
-                <div class="alamut-document">
-                    <div>
+                <tr>
+                    <td>
                         <h4><a class="alamut-edit-value" href="{{ correction_url }}?field=file_{{ item.kind }}#id_file_{{ item.kind }}">{{ item.label }}{% include "admin/alamut_edit_icon.html" %}</a>{% if item.required %} <small>الزامی</small>{% endif %}</h4>
                         {% if item.file %}
                             <span class="alamut-status" data-status="{{ item.file.status }}">{{ item.file.get_status_display }}</span>
-                            <a class="alamut-download" href="{% url 'credential-download' item.file.pk %}">دانلود فایل</a>
                             <a class="alamut-download" href="{% url 'admin:logistics_drivercredential_change' item.file.pk %}">بررسی جداگانه</a>
                             {% with extension=item.file.original_name|lower|slice:"-4:" %}
                             {% if extension == ".jpg" or extension == ".png" or extension == "jpeg" or extension == "webp" %}
                             <img class="alamut-attachment-image" src="{% url 'credential-download' item.file.pk %}?preview=1" alt="پیش‌نمایش تصویر {{ item.label }}" loading="lazy">
+                            {% else %}
+                            <a class="alamut-download" href="{% url 'credential-download' item.file.pk %}">دانلود فایل</a>
                             {% endif %}
                             {% endwith %}
                             <div class="alamut-filename"><bdi>{{ item.file.original_name }}</bdi></div>
@@ -86,25 +95,31 @@
                         {% else %}
                             <span class="alamut-status" data-status="rejected">بارگذاری نشده</span>
                         {% endif %}
-                    </div>
-                    {% if can_review and item.file %}
-                    <div>
+                    </td>
+                    {% if can_review %}
+                    {% if item.file %}
+                    <td>
                         <label for="document_{{ item.file.pk }}">نتیجهٔ بررسی {{ item.label }}</label>
                         <select id="document_{{ item.file.pk }}" name="document_{{ item.file.pk }}">
                             <option value="pending">بدون تغییر</option>
                             <option value="approved"{% if item.decision == "approved" %} selected{% endif %}>تأیید مدرک</option>
                             <option value="rejected"{% if item.decision == "rejected" %} selected{% endif %}>رد مدرک</option>
                         </select>
-                    </div>
-                    <div>
+                    </td>
+                    <td>
                         <label for="reason_{{ item.file.pk }}">دلیل رد یا یادداشت {{ item.label }}</label>
                         <input type="text" id="reason_{{ item.file.pk }}" name="reason_{{ item.file.pk }}" maxlength="1000" value="{{ item.reason }}">
-                    </div>
+                    </td>
+                    {% else %}<td>—</td><td>—</td>{% endif %}
                     {% endif %}
-                </div>
-                {% empty %}
-                <p class="alamut-help">مدرکی در این بخش بارگذاری نشده است.</p>
+                </tr>
                 {% endfor %}
+                    </tbody>
+                </table>
+                </div>
+                {% else %}
+                <p class="alamut-help">مدرکی در این بخش بارگذاری نشده است.</p>
+                {% endif %}
             </section>
             {% endfor %}
         </section>

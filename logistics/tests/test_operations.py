@@ -104,6 +104,60 @@ class VehicleAdminTests(TestCase):
 
 
 class OperationsTests(TestCase):
+    def test_verification_lists_group_by_status_then_newest_submission(self):
+        now = timezone.now()
+        oldest = now - timedelta(days=4)
+        newest = now - timedelta(days=1)
+        approved_driver = User.objects.create_user(
+            username="approved-driver", role="driver", phone="09120000141", verified=True,
+        )
+        newer_driver = User.objects.create_user(
+            username="newer-driver", role="driver", phone="09120000142",
+        )
+        approved_owner = User.objects.create_user(
+            username="approved-owner", role="owner", phone="09120000143",
+        )
+        driver_cases = [
+            DriverProfile.objects.create(user=self.driver, status="submitted", submitted_at=oldest),
+            DriverProfile.objects.create(user=newer_driver, status="submitted", submitted_at=newest),
+            DriverProfile.objects.create(user=approved_driver, status="approved", submitted_at=oldest),
+        ]
+        owner_cases = [
+            OwnerIdentity.objects.create(user=self.owner, status="rejected", submitted_at=oldest),
+            OwnerIdentity.objects.create(user=self.other, status="pending", submitted_at=newest),
+            OwnerIdentity.objects.create(user=approved_owner, status="approved", submitted_at=oldest),
+        ]
+        OwnerIdentity.objects.filter(pk=owner_cases[0].pk).update(updated_at=now)
+
+        self.operator.is_staff = True
+        self.operator.save(update_fields=["is_staff"])
+        admin_client = Client()
+        admin_client.force_login(self.operator)
+        for model, cases in (("driverprofile", driver_cases), ("owneridentity", owner_cases)):
+            with self.subTest(model=model):
+                page = admin_client.get(reverse(f"admin:logistics_{model}_changelist"))
+                self.assertEqual(list(page.context["cl"].result_list), [cases[1], cases[0], cases[2]])
+
+        self.client.force_authenticate(self.operator)
+        owner_results = self.client.get("/api/owner-identity/").data["results"]
+        self.assertEqual([row["id"] for row in owner_results], [owner_cases[1].pk, owner_cases[0].pk, owner_cases[2].pk])
+        driver_queue = self.client.get("/api/control-room/").data["driver_queue"]
+        self.assertEqual([row["id"] for row in driver_queue], [newer_driver.pk, self.driver.pk])
+
+        account_ids = {case.user_id for case in driver_cases + owner_cases}
+        team_ids = [row["id"] for row in self.client.get("/api/team/").data if row["id"] in account_ids]
+        self.assertCountEqual(team_ids[:2], [newer_driver.pk, self.other.pk])
+        self.assertEqual(team_ids[2:4], [self.driver.pk, self.owner.pk])
+        self.assertCountEqual(team_ids[4:], [approved_driver.pk, approved_owner.pk])
+
+        root = User.objects.create_superuser(username="review-admin", role="operator", phone="09120000144")
+        admin_client.force_login(root)
+        directory = admin_client.get(reverse("admin:logistics_user_changelist"))
+        user_ids = [user.pk for user in directory.context["cl"].result_list if user.pk in account_ids]
+        self.assertCountEqual(user_ids[:2], [newer_driver.pk, self.other.pk])
+        self.assertEqual(user_ids[2:4], [self.driver.pk, self.owner.pk])
+        self.assertCountEqual(user_ids[4:], [approved_driver.pk, approved_owner.pk])
+
     def test_admin_record_actions_are_available_beyond_the_recent_operations_list(self):
         self.operator.is_staff = True
         self.operator.save(update_fields=["is_staff"])
@@ -632,6 +686,26 @@ class OperationsTests(TestCase):
             200,
         )
 
+    def test_driver_can_replace_only_rejected_document_and_resubmit(self):
+        self.prepare()
+        self.client.force_authenticate(self.operator)
+        documents = [
+            {"id": doc.pk, "status": "rejected", "note": "عکس واضح نیست"} if doc.kind == "license"
+            else {"id": doc.pk, "status": "approved"}
+            for doc in self.driver.credentials.all()
+        ]
+        result = self.post(f"drivers/{self.driver.pk}/review/", {
+            "status": "rejected", "note": "تصویر گواهینامه را جایگزین کنید", "documents": documents,
+        })
+        self.assertEqual(result.status_code, 200, result.data)
+        self.client.force_authenticate(self.driver)
+        unrelated = self.client.post("/api/onboarding/documents/", {"kind": "insurance", "file": self.image()}, format="multipart")
+        self.assertEqual(unrelated.status_code, 403)
+        replaced = self.client.post("/api/onboarding/documents/", {"kind": "license", "file": self.image()}, format="multipart")
+        self.assertEqual(replaced.status_code, 201, replaced.data)
+        self.assertEqual(replaced.data["status"], "pending")
+        self.assertEqual(self.post("onboarding/submit/", {}).data["profile"]["status"], "submitted")
+
     def test_driver_cannot_review(self):
         self.prepare()
         self.assertEqual(
@@ -789,6 +863,51 @@ class OperationsTests(TestCase):
         vehicle.refresh_from_db()
         self.assertEqual(vehicle.license_number, profile.license_number)
         self.assertEqual((vehicle.tractor_type, vehicle.trailer_type), ("single_truck", "open"))
+
+    def test_owner_can_replace_a_rejected_image_and_send_for_review_again(self):
+        self.owner.first_name, self.owner.last_name = "Owner", "Test"
+        self.owner.national_id, self.owner.postal_code = "0000000019", "1234567890"
+        self.owner.save()
+        identity = OwnerIdentity.objects.create(user=self.owner, id_type="national_card")
+        self.client.force_authenticate(self.owner)
+        endpoint = f"owner-identity/{identity.pk}/"
+        for slot in ("document", "selfie"):
+            result = self.client.post("/api/" + endpoint + "files/", {"slot": slot, "file": self.image()}, format="multipart")
+            self.assertEqual(result.status_code, 200, result.data)
+        original_urls = {file["slot"]: file["url"] for file in result.data["files"]}
+        original_files = list(identity.files.order_by("pk").values_list("file", flat=True))
+        switched = self.post("owner-identity/", {"id_type": "birth_certificate"})
+        self.assertEqual(switched.status_code, 400, switched.data)
+        identity.refresh_from_db()
+        self.assertEqual(identity.id_type, "national_card")
+        self.assertEqual(list(identity.files.order_by("pk").values_list("file", flat=True)), original_files)
+        OwnerIdentity.objects.filter(pk=identity.pk).update(status="rejected", first_seen_at=timezone.now())
+        self.assertEqual(self.post(endpoint + "submit/", {}).status_code, 400)
+        result = self.client.post("/api/" + endpoint + "files/", {"slot": "document", "file": self.image()}, format="multipart")
+        self.assertEqual(result.status_code, 200, result.data)
+        replaced_urls = {file["slot"]: file["url"] for file in result.data["files"]}
+        self.assertNotEqual(replaced_urls["document"], original_urls["document"])
+        self.assertEqual(replaced_urls["selfie"], original_urls["selfie"])
+        self.assertTrue(result.data["replacement_ready"])
+        self.assertEqual(self.post(endpoint + "submit/", {}).data["status"], "pending")
+
+    def test_driver_cannot_switch_after_uploading_an_identity_pair(self):
+        endpoint = "/api/onboarding/documents/"
+        responses = []
+        for kind in ("shenasnameh", "shenasnameh_selfie", "shenasnameh"):
+            result = self.client.post(endpoint, {"kind": kind, "file": self.image()}, format="multipart")
+            self.assertEqual(result.status_code, 201, result.data)
+            responses.append(result.data)
+        self.assertEqual(responses[0]["id"], responses[2]["id"])
+        self.assertNotEqual(responses[0]["url"], responses[2]["url"])
+        switched = self.client.post(
+            endpoint, {"kind": "national_card", "file": self.image()}, format="multipart"
+        )
+        self.assertEqual(switched.status_code, 400, switched.data)
+        self.assertCountEqual(
+            self.driver.credentials.values_list("kind", flat=True),
+            ["shenasnameh", "shenasnameh_selfie"],
+        )
 
     def test_driver_identity_and_license_photos_are_enough_for_approval(self):
         response = self.client.patch(
@@ -1089,3 +1208,32 @@ class OperationsTests(TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertTrue(r.data["positions"][0]["stale"])
         self.assertIn(s2.pk, [v["id"] for v in r.data["moving_without_location"]])
+
+    def test_owner_replaces_only_the_rejected_image(self):
+        self.owner.first_name, self.owner.last_name = "Owner", "Test"
+        self.owner.national_id, self.owner.postal_code = "0000000019", "1234567890"
+        self.owner.save()
+        identity = OwnerIdentity.objects.create(user=self.owner, id_type="national_card")
+        endpoint = f"owner-identity/{identity.pk}/"
+        self.client.force_authenticate(self.owner)
+        for slot in ("document", "selfie"):
+            result = self.client.post("/api/" + endpoint + "files/", {"slot": slot, "file": self.image()}, format="multipart")
+            self.assertEqual(result.status_code, 200, result.data)
+        self.client.force_authenticate(self.operator)
+        reviewed = self.post(endpoint + "review/", {
+            "status": "rejected",
+            "files": {"document": {"status": "rejected", "note": "تصویر کارت ناخواناست"}, "selfie": {"status": "approved"}},
+        })
+        self.assertEqual(reviewed.status_code, 200, reviewed.data)
+        images = {file["slot"]: file for file in reviewed.data["files"]}
+        self.assertEqual(images["document"]["review_note"], "تصویر کارت ناخواناست")
+        self.assertEqual(images["selfie"]["review_status"], "approved")
+        self.client.force_authenticate(self.owner)
+        disallowed = self.client.post("/api/" + endpoint + "files/", {"slot": "selfie", "file": self.image()}, format="multipart")
+        self.assertEqual(disallowed.status_code, 403)
+        allowed = self.client.post("/api/" + endpoint + "files/", {"slot": "document", "file": self.image()}, format="multipart")
+        self.assertEqual(allowed.status_code, 200, allowed.data)
+        self.assertTrue(allowed.data["replacement_ready"])
+        resubmitted = self.post(endpoint + "submit/", {})
+        self.assertEqual(resubmitted.data["status"], "pending")
+        self.assertEqual(next(file for file in resubmitted.data["files"] if file["slot"] == "selfie")["url"], images["selfie"]["url"])

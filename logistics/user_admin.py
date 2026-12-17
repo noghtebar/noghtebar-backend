@@ -13,6 +13,7 @@ from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.debug import sensitive_post_parameters
 
+from .admin_localization import LocalizedAdminColumns
 from .input_validation import (
     NATIONAL_ID_ERROR,
     POSTAL_CODE_ERROR,
@@ -33,6 +34,7 @@ from .models import (
     User,
 )
 from .services import audit
+from .verification_order import ACCOUNT_REVIEW_FILTERS, account_review_order
 
 REVIEW_LABELS = {
     "approved": "تأیید شده",
@@ -186,7 +188,7 @@ def reopen_identity_review(user, fields):
     return False
 
 
-class AlamutUserAdmin(UserAdmin):
+class AlamutUserAdmin(LocalizedAdminColumns, UserAdmin):
     form = ProfileForm
     change_form_template = "admin/alamut_user_profile.html"
     list_display = (
@@ -207,6 +209,11 @@ class AlamutUserAdmin(UserAdmin):
     list_per_page = 50
     ordering = ("-date_joined", "-pk")
     actions = None
+
+    def get_ordering(self, request):
+        if getattr(request.resolver_match, "url_name", None) == "logistics_user_changelist":
+            return account_review_order()
+        return super().get_ordering(request)
 
     add_fieldsets = UserAdmin.add_fieldsets + (
         (
@@ -322,29 +329,9 @@ class AlamutUserAdmin(UserAdmin):
             return queryset.select_for_update()
         if route_name != "logistics_user_changelist":
             return queryset
-        owner = Q(role=User.Role.OWNER)
-        driver = Q(role=User.Role.DRIVER)
         return queryset.annotate(
             review_state=Case(
-                When(
-                    owner & Q(owner_identity__status=OwnerIdentity.Status.APPROVED)
-                    | driver & Q(driver_profile__status="approved", verified=True)
-                    | Q(
-                        role__in=(User.Role.INSPECTOR, User.Role.OPERATOR),
-                        verified=True,
-                    ),
-                    then=Value("approved"),
-                ),
-                When(
-                    owner & Q(owner_identity__status=OwnerIdentity.Status.PENDING)
-                    | driver & Q(driver_profile__status="submitted"),
-                    then=Value("pending"),
-                ),
-                When(
-                    owner & Q(owner_identity__status=OwnerIdentity.Status.REJECTED)
-                    | driver & Q(driver_profile__status="rejected"),
-                    then=Value("rejected"),
-                ),
+                *(When(condition, then=Value(status)) for status, condition in ACCOUNT_REVIEW_FILTERS.items()),
                 default=Value("incomplete"),
                 output_field=CharField(),
             )

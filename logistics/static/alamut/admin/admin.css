@@ -136,9 +136,22 @@ body:not(.login, .popup) .main > .content > #content {
 .alamut-document-group { margin-block: 12px; min-width: 0; }
 .alamut-case-photo { margin: 0 0 12px; }
 .alamut-case-photo img { width: 96px; height: 96px; object-fit: cover; }
-.alamut-details { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 7px 12px; margin: 0; }
-.alamut-details dt { color: var(--body-quiet-color); }
-.alamut-details dd { margin: 0; overflow-wrap: anywhere; }
+.alamut-details { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 0; }
+.alamut-details th, .alamut-details td {
+    border: 1px solid var(--hairline-color);
+    padding: 9px 12px;
+    text-align: start;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+}
+.alamut-details th { width: 42%; color: var(--body-quiet-color); background: var(--darkened-bg); }
+.alamut-details thead th { width: auto; }
+.alamut-table-wrap { overflow-x: auto; }
+.alamut-documents { min-width: 24rem; }
+.alamut-details input:not([type="checkbox"]), .alamut-details select, .alamut-details textarea { max-width: 100%; }
+.alamut-jalali-input { width: 10em; }
+#result_list td, #result_list tbody th { border-inline-end: 1px solid var(--hairline-color); }
+#content-main form .aligned > .form-row { border-bottom: 1px solid var(--hairline-color); }
 .alamut-document { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; padding: 13px 0; border-top: 1px solid var(--hairline-color); }
 .alamut-filename, .alamut-help { color: var(--body-quiet-color); font-size: .875rem; }
 .alamut-filename { overflow-wrap: anywhere; }

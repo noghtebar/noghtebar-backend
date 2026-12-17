@@ -21,6 +21,7 @@ TRAILER_VARIANTS = {
     "tandem_truck": TRUCK_VARIANTS,
     "trailer": set(TRAILER_LABELS) - (TRUCK_VARIANTS - {"dump", "refrigerated"}) - {"covered_big"},
 }
+DISCONTINUED_TRAILERS = {"refrigerated", "lowboy", "bogie"}
 HEIGHT_EXEMPT = {"open", "dump", "half_edge", "edged", "side_open"}
 with Path(__file__).with_name("vehicle_standards.json").open(encoding="utf-8") as catalog:
     VEHICLE_STANDARDS = json.load(catalog)["tractors"]

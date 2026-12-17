@@ -1,7 +1,7 @@
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models.functions import Coalesce
+from django.db.models import DateTimeField, F
 from django.http import FileResponse, Http404
 from django.shortcuts import redirect
 from django.template.response import TemplateResponse
@@ -9,6 +9,8 @@ from django.urls import path, reverse
 from django.views.decorators.http import require_safe
 from django.utils import timezone
 from django.utils.html import format_html
+from .admin_localization import LocalizedAdminColumns, admin_time, vehicle_specs
+from .admin_vehicle import localize_vehicle_fields
 from .admin_site import OPERATION_MODELS, call_api, operation_url, review_payload
 from .dossier_admin import DossierCorrectionForm
 from .vehicle_matching import vehicle_standard
@@ -16,11 +18,24 @@ from rest_framework.exceptions import ValidationError as ReviewValidationError
 from .operations import IDENTITY_PAIRS, required_credentials, driver_position, review_single_credential
 from .services import audit, mark_dossier_seen
 from .user_admin import AlamutUserAdmin
+from .verification_order import DRIVER_CASE_TIME, dossier_order
 from .models import *
 
 
-class CapabilityAdmin(admin.ModelAdmin):
+class CapabilityAdmin(LocalizedAdminColumns, admin.ModelAdmin):
     capability = None
+
+    def get_ordering(self, request):
+        ordering = super().get_ordering(request)
+        if ordering:
+            return ordering
+        dated_fields = {
+            field.name for field in self.model._meta.fields if isinstance(field, DateTimeField)
+        }
+        for field in ("observed_at", "uploaded_at", "created_at", "updated_at"):
+            if field in dated_fields:
+                return F(field).desc(nulls_last=True), "-pk"
+        return ordering
 
     def allowed(self, request):
         return request.user.is_superuser or (
@@ -64,18 +79,23 @@ class DossierAdmin(CapabilityAdmin):
     list_filter = ("status",)
     list_select_related = ("user",)
     list_per_page = 50
+    sortable_by = ()
+    pending_status = OwnerIdentity.Status.PENDING
+    case_time_expression = DRIVER_CASE_TIME
 
-    @admin.display(description="نام و نام خانوادگی", ordering="user__last_name")
+    def get_ordering(self, request):
+        return dossier_order(self.pending_status, self.case_time_expression)
+
+    @admin.display(description="نام و نام خانوادگی")
     def person_name(self, case):
         return str(case.user)
 
     def submission_time(self, case):
-        return case.updated_at
+        return case.submitted_at or case.updated_at
 
-    @admin.display(description="زمان پرونده", ordering="updated_at")
+    @admin.display(description="زمان پرونده")
     def case_time(self, case):
-        stamp = timezone.localtime(self.submission_time(case))
-        return format_html('<time data-jalali datetime="{}">{}</time>', stamp.isoformat(), stamp.strftime("%Y/%m/%d %H:%M"))
+        return admin_time(self.submission_time(case))
 
     @property
     def photo_url_name(self):
@@ -159,17 +179,8 @@ class DossierAdmin(CapabilityAdmin):
 @admin.register(DriverProfile)
 class DriverProfileAdmin(DossierAdmin):
     list_select_related = ("user", "reviewed_by")
-    ordering = ("-submitted_at", "-pk")
-    vehicle_spec_labels = {
-        "weight": "وزن قابل بارگیری",
-        "length": "طول اتاق",
-        "width": "عرض اتاق",
-        "roomHeight": "ارتفاع اتاق",
-        "edgeHeight": "ارتفاع لبهٔ اتاق",
-        "groundHeight": "ارتفاع از زمین",
-        "floor": "کف اتاق",
-        "feature": "ویژگی اتاق",
-    }
+    pending_status = "submitted"
+    case_time_expression = DRIVER_CASE_TIME
     search_fields = (
         "user__first_name",
         "user__last_name",
@@ -177,13 +188,6 @@ class DriverProfileAdmin(DossierAdmin):
         "user__username",
         "national_id",
     )
-
-    def submission_time(self, case):
-        return case.submitted_at or case.updated_at
-
-    @admin.display(description="زمان پرونده", ordering=Coalesce("submitted_at", "updated_at"))
-    def case_time(self, case):
-        return super().case_time(case)
 
     def change_view(self, request, object_id, form_url="", extra_context=None):
         profile = self.get_object(request, object_id)
@@ -224,7 +228,6 @@ class DriverProfileAdmin(DossierAdmin):
 
         driver = profile.user
         vehicle = getattr(driver, "vehicle", None)
-        specs = vehicle.specs if vehicle and isinstance(vehicle.specs, dict) else {}
         uploaded = {document.kind: document for document in driver.credentials.all()}
         required = required_credentials(profile)
         identity_kinds = set().union(*IDENTITY_PAIRS)
@@ -256,7 +259,7 @@ class DriverProfileAdmin(DossierAdmin):
                 "driver": driver,
                 "vehicle": vehicle,
                 "vehicle_standard": vehicle_standard(vehicle.tractor_type, vehicle.trailer_type) if vehicle else None,
-                "vehicle_specs": [(label, specs[key]) for key, label in self.vehicle_spec_labels.items() if specs.get(key)],
+                "vehicle_specs": list(vehicle_specs(vehicle.specs)) if vehicle else [],
                 "document_groups": document_groups,
                 "profile_photo_url": self.profile_photo_url(profile),
                 "correction_url": self.correction_url(profile),
@@ -369,6 +372,10 @@ admin.site.register(User, AlamutUserAdmin)
 
 
 class VehicleAdminForm(forms.ModelForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        localize_vehicle_fields(self.fields, self.instance)
+
     class Meta:
         model = Vehicle
         fields = "__all__"
@@ -383,6 +390,8 @@ class VehicleAdmin(CapabilityAdmin):
     capability = "dispatch"
     form = VehicleAdminForm
     list_per_page = 50
+    list_display = ("plate", "driver", "kind", "tractor_type", "trailer_type", "capacity", "available")
+    list_select_related = ("driver",)
 
     def has_change_permission(self, request, obj=None):
         return self.allowed(request)
@@ -396,12 +405,27 @@ class VehicleAdmin(CapabilityAdmin):
             audit(request.user, "vehicle.update", obj, {"fields": form.changed_data})
 
 
+@admin.register(Inspection)
+class InspectionAdmin(CapabilityAdmin):
+    capability = "dispatch"
+    list_display = ("shipment", "stage", "inspector", "created_at", "decision")
+    list_select_related = ("shipment", "inspector")
+    search_fields = ("shipment__code", "shipment__title")
+    list_filter = ("stage", "decision")
+    change_form_template = "admin/alamut_record_detail.html"
+
+    def render_change_form(self, request, context, **kwargs):
+        report = context.get("original")
+        if report and request.user.role == "operator":
+            context["operation_url"] = operation_url("shipment", report.shipment_id)
+        return super().render_change_form(request, context, **kwargs)
+
+
 for capability, models in {
     "dispatch": [
         Shipment,
         Offer,
         ShipmentEvent,
-        Inspection,
         Incident,
     ],
     "finance": [Invoice, PaymentRecord],
@@ -583,7 +607,6 @@ class ArticleAdmin(EditableCapabilityAdmin):
 
 @admin.register(OwnerIdentity)
 class OwnerIdentityAdmin(DossierAdmin):
-    ordering = ("-updated_at", "-pk")
     search_fields = ("user__first_name", "user__last_name", "user__phone", "user__username", "user__national_id")
 
     def changelist_view(self, request, extra_context=None):
@@ -601,11 +624,13 @@ class OwnerIdentityAdmin(DossierAdmin):
         if request.method == "GET":
             identity = mark_dossier_seen(request.user, identity)
         if request.method == "POST":
-            result = call_api(
-                request.user,
-                f"/api/owner-identity/{identity.pk}/review/",
-                {key: request.POST.get(key, "") for key in ("status", "note", "submission")},
-            )
+            payload = {key: request.POST.get(key, "") for key in ("status", "note", "submission")}
+            if any(f"status_{slot}" in request.POST for slot in OwnerKycFile.Slot.values):
+                payload["files"] = {
+                    slot: {"status": request.POST.get(f"status_{slot}", ""), "note": request.POST.get(f"note_{slot}", "")}
+                    for slot in OwnerKycFile.Slot.values
+                }
+            result = call_api(request.user, f"/api/owner-identity/{identity.pk}/review/", payload)
             if result.status_code < 400:
                 messages.success(request, "نتیجهٔ بررسی ثبت شد و به صاحب بار اطلاع داده شد.")
                 return redirect("admin:logistics_owneridentity_change", identity.pk)

@@ -1,5 +1,6 @@
 import secrets
 from datetime import timedelta
+from hashlib import sha256
 from math import asin, cos, radians, sin, sqrt
 from django.db import transaction
 from django.utils import timezone
@@ -42,6 +43,11 @@ def audit(user, action, obj, detail=None):
 
 def dossier_locked(case):
     return bool(case and (case.first_seen_at or case.status in ("approved", "rejected")))
+
+
+def versioned_file_url(path, file):
+    version = sha256(file.name.encode()).hexdigest()[:16]
+    return f"{path}?v={version}"
 
 
 DOSSIER_LOCKED_MESSAGE = "ویرایش پرونده بسته است. برای اصلاح اطلاعات از مرکز پشتیبانی پیام بفرستید."
@@ -169,6 +175,11 @@ TRANSITIONS = {
 
 @transaction.atomic
 def transition(shipment_id, user, target, note=""):
+    if target == "waybill":
+        from .driver_flow import issue_waybill as issue_trip_waybill
+
+        issue_trip_waybill(user, shipment_id)
+        return Shipment.objects.get(pk=shipment_id)
     shipment = Shipment.objects.select_for_update().get(pk=shipment_id)
     if user.role == "owner" and shipment.owner_id != user.pk:
         raise PermissionDenied()
@@ -200,8 +211,14 @@ def transition(shipment_id, user, target, note=""):
             raise PermissionDenied("مجوز این تغییر وضعیت را ندارید.")
         if shipment.status not in rule[0]:
             raise ValidationError("ترتیب مراحل حمل رعایت نشده است.")
-        if target == "arrived_pickup" and shipment.status == "on_hold" and user.role != "operator":
-            raise PermissionDenied("خروج از توقف بازرسی فقط توسط اپراتور انجام می‌شود.")
+        if target == "arrived_pickup" and shipment.status == "on_hold":
+            if user.role != "operator":
+                raise PermissionDenied("خروج از توقف بازرسی فقط توسط اپراتور انجام می‌شود.")
+            if shipment.hold_resume and shipment.hold_resume != target:
+                raise ValidationError("ابتدا توقف بار را در همان مرحله رفع کنید.")
+            shipment.hold_resume = ""
+        if target == "on_hold":
+            shipment.hold_resume = shipment.status
         if (
             (target in {"en_route_pickup", "in_transit"}
              or (target == "arrived_pickup" and shipment.status == "assigned"))
@@ -211,7 +228,7 @@ def transition(shipment_id, user, target, note=""):
             raise ValidationError("برای بار حساس، تخصیص متصدی الزامی است.")
         if target in ["in_transit", "completed"]:
             stage = "loading" if target == "in_transit" else "delivery"
-            latest = shipment.inspections.filter(stage=stage).first()
+            latest = shipment.current_inspections.filter(stage=stage).first()
             if not latest or not latest.passed:
                 raise ValidationError("تأیید بازرسی این مرحله الزامی است.")
         if target == "in_transit" and not waybill_is_ready(shipment):
@@ -223,7 +240,7 @@ def transition(shipment_id, user, target, note=""):
     was_offered = shipment.status == "approved"
     shipment.status = target
     shipment.save(
-        update_fields=["status", "updated_at", "cancel_reason", "delivery_otp"]
+        update_fields=["status", "updated_at", "cancel_reason", "delivery_otp", "hold_resume"]
     )
     if target == "approved" and shipment.offer_expires_at is None:
         shipment.offer_expires_at = timezone.now() + timedelta(hours=6)
@@ -297,8 +314,8 @@ def issue_waybill(shipment_id, user):
     if not shipment.driver_id:
         raise ValidationError("ابتدا راننده را تخصیص دهید.")
     if shipment.inspector_id or shipment.sensitive or shipment.requires_inspector:
-        latest = shipment.inspections.filter(stage="loading", passed=True).first()
-        if not latest:
+        latest = shipment.current_inspections.filter(stage="loading").first()
+        if not latest or not latest.passed:
             raise ValidationError("تا تأیید بازرسی بارگیری، بارنامه صادر نمی‌شود.")
     shipment.waybill_code = f"{secrets.randbelow(90000) + 10000}"
     shipment.waybill_sent_at = timezone.now()
@@ -446,6 +463,11 @@ def replace_driver(shipment_id, user, reason):
     shipment.waybill_sent_at = None
     shipment.waybill_verified_at = None
     shipment.waybill_photo = None
+    # The legacy flow can issue a waybill while the shipment is still loading.
+    # Invalidate its second representation without deleting any stored photos.
+    Waybill.objects.filter(shipment=shipment).update(
+        code_signed="", sms_sent_at=None, verified_at=None, photo="", photo_name="",
+    )
     notify_one(user_id=former_driver_id, title=f"{shipment.code} · تخصیص لغو شد",
                priority=Notification.Priority.OPERATIONAL)
     shipment.save(
@@ -550,7 +572,7 @@ def scan_alerts(now=None):
     for shipment in Shipment.objects.filter(
         status="loading", inspector__isnull=False, updated_at__lt=cutoff
     ):
-        if not shipment.inspections.filter(stage="loading").exists():
+        if not shipment.current_inspections.filter(stage="loading").exists():
             _open_alert(
                 shipment,
                 "inspector_absent",

@@ -3,13 +3,14 @@
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
+from django.forms.models import model_to_dict
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from .realtime import notify_one
 from .input_validation import MOBILE_ERROR, mobile_ok, normalize_digits
-from .models import Inspection, InspectionPhoto, InspectorAccount, Shipment, User
+from .models import AuditLog, Inspection, InspectionPhoto, InspectorAccount, Shipment, User
 from .services import audit, event
 
 CHECKLIST = [
@@ -40,6 +41,24 @@ OPEN_STATUSES = [
     "delivered",
 ]
 CLOSED = {"completed", "cancelled"}
+DETAIL_FIELDS = (
+    ("seal_number", "شماره پلمب"),
+    ("notes", "یادداشت متصدی"),
+    ("actual_cargo_type", "نوع واقعی کالا"),
+    ("actual_vehicle", "خودروی واقعی"),
+    ("weight_empty", "وزن خالی"),
+    ("weight_full", "وزن پر"),
+    ("weight_net", "وزن خالص"),
+    ("recorded_cargo_value", "ارزش ثبت‌شده کالا"),
+    ("packaging_ok", "سلامت بسته‌بندی"),
+    ("weight_ok", "تطبیق وزن و کالا"),
+    ("vehicle_ok", "آمادگی و سلامت خودرو"),
+    ("discrepancies", "مغایرت‌ها"),
+)
+INSPECTION_STATUSES = {
+    "loading": {"loading", "arrived_pickup", "waybill", "on_hold"},
+    "delivery": {"near_destination", "delivered", "on_hold"},
+}
 
 
 def merge_checklist(saved):
@@ -58,6 +77,49 @@ def merge_checklist(saved):
     return rows
 
 
+def inspection_review_rows(report):
+    rows = []
+    for field, label in DETAIL_FIELDS:
+        value = getattr(report, field)
+        if value is not None and value != "" and value != []:
+            rows.append({
+                "key": f"field_{field}", "label": label, "value": value,
+                "is_check": isinstance(value, bool),
+            })
+    for item in merge_checklist(report.checklist) if report.checklist else ():
+        rows.append({
+            "key": f"check_{item['key']}", "label": item["label"],
+            "value": item["checked"], "note": item.get("note", ""), "is_check": True,
+        })
+    for photo in report.photos.all():
+        rows.append({
+            "key": f"photo_{photo.pk}", "label": photo.get_kind_display(), "photo": photo,
+            "preview": photo.file.name.lower().endswith((".png", ".jpg", ".jpeg")),
+        })
+    for row in rows:
+        row["decision"] = report.item_reviews.get(row["key"], "")
+        row["group"] = (
+            "تصاویر" if row.get("photo") else
+            "چک‌لیست میدانی" if row["key"].startswith("check_") else
+            "اطلاعات و مغایرت‌ها"
+        )
+    return rows
+
+
+def inspection_status(shipment):
+    if shipment.status == "on_hold" and shipment.hold_resume:
+        return shipment.hold_resume
+    return shipment.status
+
+
+def can_review_inspection(report, shipment, operator_decided):
+    return (
+        shipment.includes_inspection(report)
+        and inspection_status(shipment) in INSPECTION_STATUSES.get(report.stage, ())
+        and (report.decision == "pending" or not operator_decided)
+    )
+
+
 def _inspector_shipment(user, shipment_id):
     shipment = Shipment.objects.select_for_update().get(pk=shipment_id)
     if user.role != "inspector" or shipment.inspector_id != user.id:
@@ -65,9 +127,44 @@ def _inspector_shipment(user, shipment_id):
     return shipment
 
 
+def can_assign_inspector(shipment):
+    return (
+        shipment.driver_id is not None
+        and shipment.inspector_id is None
+        and shipment.status in OPEN_STATUSES
+    )
+
+
+@transaction.atomic
+def assign_inspector(user, shipment_id, inspector_id):
+    if user.role != User.Role.OPERATOR:
+        raise PermissionDenied()
+    # Inspector deactivation locks the account before updating its shipments.
+    inspector = User.objects.select_for_update().filter(
+        pk=inspector_id, role=User.Role.INSPECTOR, is_active=True,
+    ).first()
+    if inspector is None:
+        raise ValidationError("متصدی فعال انتخاب کنید.")
+    shipment = Shipment.objects.select_for_update().get(pk=shipment_id)
+    if shipment.inspector_id == inspector.pk and shipment.status in OPEN_STATUSES:
+        return shipment
+    if not can_assign_inspector(shipment):
+        raise ValidationError("تخصیص متصدی برای این محموله امکان‌پذیر نیست.")
+    shipment.inspector = inspector
+    shipment.save(update_fields=["inspector", "updated_at"])
+    audit(user, "shipment.assign_inspector", shipment, {"inspector": inspector.pk})
+    notify_one(
+        user=inspector,
+        shipment=shipment,
+        title=f"مأموریت بازرسی {shipment.code}",
+        body=f"{shipment.origin} به {shipment.destination}",
+    )
+    return shipment
+
+
 def _open_inspection(shipment, user, stage):
     report = (
-        shipment.inspections.filter(stage=stage, decision="pending").order_by("-id").first()
+        shipment.current_inspections.filter(stage=stage, decision="pending").order_by("-id").first()
     )
     if report:
         return report
@@ -85,8 +182,22 @@ def _open_inspection(shipment, user, stage):
     )
 
 
+def inspection_was_submitted(report):
+    return AuditLog.objects.filter(
+        action="inspection.report", object_id=str(report.pk), detail__finalize=True,
+    ).exists()
+
+
+def inspection_display_status(report):
+    if report.passed:
+        return "approved"
+    if report.decision == "stopped":
+        return "rejected"
+    return "submitted" if inspection_was_submitted(report) else "draft"
+
+
 @transaction.atomic
-def save_inspection_photo(user, shipment_id, uploaded, kind):
+def save_inspection_photo(user, shipment_id, uploaded, kind, photo_id=None):
     shipment = _inspector_shipment(user, shipment_id)
     if kind not in PHOTO_KINDS:
         raise ValidationError("نوع عکس بازرسی معتبر نیست.")
@@ -95,9 +206,24 @@ def save_inspection_photo(user, shipment_id, uploaded, kind):
     uploaded = validate_upload(uploaded)
     if uploaded.size > 5 * 1024 * 1024:
         raise ValidationError("حجم عکس بازرسی بیشتر از ۵ مگابایت است.")
-    stage = "delivery" if shipment.status in ["near_destination", "delivered"] else "loading"
+    status = inspection_status(shipment)
+    stage = "delivery" if status in ("near_destination", "delivered") else "loading"
+    if status not in INSPECTION_STATUSES[stage]:
+        raise ValidationError("وضعیت بار با مرحله بازرسی مطابقت ندارد.")
+    latest = shipment.current_inspections.filter(stage=stage).order_by("-id").first()
+    if latest and latest.passed:
+        raise ValidationError("این گزارش قبلاً تأیید شده است.")
     report = _open_inspection(shipment, user, stage)
-    photo = InspectionPhoto.objects.create(inspection=report, kind=kind, file=uploaded)
+    if inspection_was_submitted(report):
+        raise ValidationError("گزارش برای تصمیم اپراتور ارسال شده است.")
+    if photo_id is None:
+        photo = InspectionPhoto.objects.create(inspection=report, kind=kind, file=uploaded)
+    else:
+        photo = get_object_or_404(report.photos, pk=photo_id, kind=kind)
+        previous = photo.file
+        photo.file = uploaded
+        photo.save(update_fields=["file"])
+        transaction.on_commit(lambda: previous.delete(save=False))
     audit(user, "inspection.photo", photo, {"kind": kind})
     return report
 
@@ -105,19 +231,27 @@ def save_inspection_photo(user, shipment_id, uploaded, kind):
 @transaction.atomic
 def save_inspection_report(user, shipment_id, payload):
     shipment = _inspector_shipment(user, shipment_id)
+    status = inspection_status(shipment)
     stage = payload.get("stage") or (
-        "delivery" if shipment.status in ["near_destination", "delivered"] else "loading"
+        "delivery" if status in ("near_destination", "delivered") else "loading"
     )
     if stage not in ("loading", "delivery"):
         raise ValidationError("مرحله بازرسی معتبر نیست.")
-    allowed = (
-        ["loading", "arrived_pickup", "waybill", "on_hold"]
-        if stage == "loading"
-        else ["near_destination", "delivered", "on_hold"]
-    )
-    if shipment.status not in allowed:
+    if status not in INSPECTION_STATUSES[stage]:
         raise ValidationError("وضعیت بار با مرحله بازرسی مطابقت ندارد.")
+    finalize = payload.get("finalize") in [True, "true", "1", 1]
+    latest = shipment.current_inspections.filter(stage=stage).order_by("-id").first()
+    if latest and latest.passed:
+        if finalize:
+            return latest
+        raise ValidationError("این گزارش قبلاً تأیید شده است.")
     report = _open_inspection(shipment, user, stage)
+    submitted = inspection_was_submitted(report)
+    original = model_to_dict(report) if submitted else None
+    previous_rows = {
+        row["key"]: (row.get("value"), row.get("note"))
+        for row in inspection_review_rows(report)
+    } if report.item_reviews else {}
     checklist = merge_checklist(payload.get("checklist"))
     report.checklist = checklist
     report.notes = str(payload.get("notes") or "")[:2000]
@@ -148,7 +282,16 @@ def save_inspection_report(user, shipment_id, payload):
     manual = str(payload.get("discrepancy_note") or "").strip()
     if manual:
         report.discrepancies.append(manual[:300])
-    finalize = payload.get("finalize") in [True, "true", "1", 1]
+    if previous_rows:
+        report.item_reviews = {
+            row["key"]: row["decision"]
+            for row in inspection_review_rows(report)
+            if row["decision"] and previous_rows.get(row["key"]) == (row.get("value"), row.get("note"))
+        }
+    if submitted:
+        if finalize and model_to_dict(report) == original:
+            return report
+        raise ValidationError("گزارش برای تصمیم اپراتور ارسال شده است. وضعیت آن را در همین صفحه بررسی کنید.")
     if finalize:
         if report.photos.count() < 1:
             raise ValidationError("حداقل یک عکس بازرسی لازم است.")
@@ -206,25 +349,50 @@ def _stop(shipment, user, note):
 
 
 @transaction.atomic
-def decide_inspection(user, inspection_id, decision, note):
+def decide_inspection(user, inspection_id, decision, note, item_reviews=None):
     if user.role != "operator":
         raise PermissionDenied()
-    report = Inspection.objects.select_for_update().select_related("shipment").get(pk=inspection_id)
+    shipment_id = get_object_or_404(Inspection, pk=inspection_id).shipment_id
+    shipment = Shipment.objects.select_for_update().get(pk=shipment_id)
+    report = get_object_or_404(Inspection.objects.select_for_update(), pk=inspection_id)
+    decided = AuditLog.objects.filter(action="inspection.decision", object_id=str(report.pk)).exists()
+    if (
+        not can_review_inspection(report, shipment, decided)
+        or (report.decision == "pending" and not inspection_was_submitted(report))
+        or shipment.current_inspections.filter(stage=report.stage, pk__gt=report.pk).exists()
+    ):
+        raise ValidationError("این گزارش دیگر در مرحلهٔ بررسی اپراتور نیست.")
+    if item_reviews is not None:
+        valid_keys = {row["key"] for row in inspection_review_rows(report)}
+        if not isinstance(item_reviews, dict) or any(
+            key not in valid_keys or value not in ("approved", "rejected", "")
+            for key, value in item_reviews.items()
+        ):
+            raise ValidationError("تصمیم موردی با اطلاعات این گزارش مطابقت ندارد.")
+        report.item_reviews = {
+            key: value for key, value in {**report.item_reviews, **item_reviews}.items() if value
+        }
+    if not decision and item_reviews is not None:
+        if item_reviews:
+            report.save(update_fields=["item_reviews"])
+            audit(user, "inspection.item_review", report, {"items": item_reviews})
+        return shipment
     if decision not in ("approved", "corrected", "stopped"):
         raise ValidationError("تصمیم بازرسی معتبر نیست.")
+    if decision == "approved" and "rejected" in report.item_reviews.values():
+        raise ValidationError("برای گزارش دارای موارد ردشده، تأیید با اصلاح یا رد گزارش را انتخاب کنید.")
     note = str(note or "").strip()
     if len(note) < 3:
         raise ValidationError("یادداشت تصمیم حداقل ۳ نویسه است.")
-    shipment = Shipment.objects.select_for_update().get(pk=report.shipment_id)
     report.decision = decision
     report.decision_note = note[:500]
     report.passed = decision in ("approved", "corrected")
-    report.save(update_fields=["decision", "decision_note", "passed"])
+    report.save(update_fields=["decision", "decision_note", "passed", "item_reviews"])
     if decision == "stopped":
         _stop(shipment, user, note)
     else:
         _release(shipment, user, "بازرسی تأیید شد." if decision == "approved" else "بازرسی با اصلاح تأیید شد.")
-    audit(user, "inspection.decision", report, {"decision": decision})
+    audit(user, "inspection.decision", report, {"decision": decision, "items": report.item_reviews})
     return shipment
 
 

@@ -12,6 +12,7 @@ from django.contrib.auth.hashers import make_password
 from django.core.signing import Signer, BadSignature
 from django.db import transaction
 from django.db.models import Q
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied, Throttled, ValidationError
 
@@ -175,11 +176,15 @@ def issue_waybill(user, shipment_id):
     shipment = Shipment.objects.select_for_update().get(pk=shipment_id)
     if shipment.status not in ["arrived_pickup", "loading", "waybill"]:
         raise ValidationError("بارنامه بعد از رسیدن راننده به بارگیری صادر می‌شود.")
-    latest = shipment.inspections.filter(stage="loading").first()
+    if not shipment.driver_id:
+        raise ValidationError("ابتدا راننده را تخصیص دهید.")
+    latest = shipment.current_inspections.filter(stage="loading").first()
     if not latest or not latest.passed:
         raise ValidationError("ابتدا بازرسی بارگیری باید تأیید شود.")
     code = f"{secrets.randbelow(10000):04d}"
     waybill, _ = Waybill.objects.get_or_create(shipment=shipment)
+    if waybill.verified_at:
+        raise ValidationError("راننده کد بارنامه را تأیید کرده است.")
     waybill.code_signed = _sign(code)
     waybill.sms_sent_at = timezone.now()
     waybill.verified_at = None
@@ -191,8 +196,8 @@ def issue_waybill(user, shipment_id):
     if shipment.status != "waybill":
         shipment.status = "waybill"
         update_fields.append("status")
-        event(shipment, user, "کد بارنامه برای راننده ارسال شد.")
     shipment.save(update_fields=update_fields)
+    event(shipment, user, "کد بارنامه برای راننده ارسال شد.")
     if shipment.driver_id:
         queue_sms(shipment.driver.phone, f"کد بارنامه {shipment.code}: {code}")
         notify_one(
@@ -214,6 +219,8 @@ def verify_waybill(user, shipment_id, code):
         raise ValidationError("هنوز کد بارنامه صادر نشده است.")
     if not _codes_match(waybill.code_signed, code):
         raise ValidationError("کد بارنامه نادرست است.")
+    if waybill.verified_at:
+        return shipment
     waybill.verified_at = timezone.now()
     waybill.save(update_fields=["verified_at"])
     shipment.waybill_verified_at = waybill.verified_at
@@ -278,13 +285,21 @@ def request_delivery_code(user, shipment_id):
 
 
 @transaction.atomic
-def add_delivery_photo(user, shipment_id, uploaded):
+def add_delivery_photo(user, shipment_id, uploaded, photo_id=None):
     shipment = _driver_shipment(user, shipment_id)
     if shipment.status != "near_destination":
         raise ValidationError("عکس تحویل فقط نزدیک مقصد ثبت می‌شود.")
     from .operations import validate_upload
 
     uploaded = validate_upload(uploaded)
+    if photo_id is not None:
+        photo = get_object_or_404(shipment.delivery_photos, pk=photo_id, uploaded_by=user)
+        previous = photo.file
+        photo.file = uploaded
+        photo.created_at = timezone.now()
+        photo.save(update_fields=["file", "created_at"])
+        transaction.on_commit(lambda: previous.delete(save=False))
+        return photo
     if shipment.delivery_photos.count() >= 5:
         raise ValidationError("حداکثر ۵ عکس تحویل ثبت می‌شود.")
     return DeliveryPhoto.objects.create(
@@ -403,18 +418,25 @@ def shipment_origin(shipment, *, city_only=False):
     return city["lat"], city["lng"]
 
 
-def route_estimate(shipment):
-    origin = shipment_origin(shipment)
-    if shipment.destination_lat is not None and shipment.destination_lng is not None:
+def route_estimate(shipment, *, city_centers=False):
+    from .road_routing import road_route
+
+    def center(name, province, city_id):
+        city = lookup(name, province, city_id)
+        if city and city["lat"] is not None and city["lng"] is not None:
+            return city["lat"], city["lng"]
+
+    origin = (
+        center(shipment.origin, shipment.origin_province, shipment.origin_city_id)
+        if city_centers else shipment_origin(shipment)
+    )
+    if not city_centers and shipment.destination_lat is not None and shipment.destination_lng is not None:
         dest = (float(shipment.destination_lat), float(shipment.destination_lng))
     else:
-        city = lookup(shipment.destination, shipment.destination_province, shipment.destination_city_id)
-        dest = (city["lat"], city["lng"]) if city and city["lat"] is not None and city["lng"] is not None else None
+        dest = center(shipment.destination, shipment.destination_province, shipment.destination_city_id)
     if not origin or not dest:
         return None, None
-    km = round(haversine(origin[0], origin[1], dest[0], dest[1]))
-    hours = max(1, round(km / 60))
-    return km, hours
+    return road_route(origin, dest)
 
 
 def available_market_shipments(user):

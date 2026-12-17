@@ -1,0 +1,41 @@
+{% if app_list %}
+  {% for app in app_list %}
+    <div class="app-{{ app.app_label }} module{% if app.app_url in request.path|urlencode %} current-app{% endif %}">
+      <table>
+        <caption><a href="{{ app.app_url }}" class="section">{{ app.name }}</a></caption>
+        <thead class="visually-hidden">
+          <tr>
+            <th scope="col">بخش</th>
+            <th scope="col">افزودن</th>
+            {% if show_changelinks %}<th scope="col">مشاهده یا تغییر</th>{% endif %}
+          </tr>
+        </thead>
+        {% for model in app.models %}
+          {% with model_name=model.object_name|lower %}
+            <tr class="model-{{ model_name }}{% if model.admin_url in request.path|urlencode %} current-model{% endif %}">
+              <th scope="row" id="{{ app.app_label }}-{{ model_name }}">
+                {% if model.admin_url %}
+                  <a href="{{ model.admin_url }}"{% if model.admin_url in request.path|urlencode %} aria-current="page"{% endif %}>{{ model.name }}</a>
+                {% else %}{{ model.name }}{% endif %}
+              </th>
+              <td>{% if model.add_url %}
+                <a href="{{ model.add_url }}" class="addlink" aria-describedby="{{ app.app_label }}-{{ model_name }}">افزودن</a>
+              {% endif %}</td>
+              {% if show_changelinks %}
+              <td>{% if model.admin_url %}
+                {% if model.view_only %}
+                  <a href="{{ model.admin_url }}" class="viewlink" aria-describedby="{{ app.app_label }}-{{ model_name }}">مشاهده</a>
+                {% else %}
+                  <a href="{{ model.admin_url }}" class="changelink" aria-describedby="{{ app.app_label }}-{{ model_name }}">تغییر</a>
+                {% endif %}
+              {% endif %}</td>
+              {% endif %}
+            </tr>
+          {% endwith %}
+        {% endfor %}
+      </table>
+    </div>
+  {% endfor %}
+{% else %}
+  <p>بخشی برای این حساب در دسترس نیست.</p>
+{% endif %}

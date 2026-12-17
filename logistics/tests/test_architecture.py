@@ -116,10 +116,13 @@ class DjangoOperationsTests(TestCase):
         self.assertEqual(self.client.get(self.url + "?driver=bad").status_code, 200)
 
     def test_console_transition_uses_domain_rules_and_audit(self):
-        self.client.post(self.url, {"action": "transition", "record": self.shipment.pk, "status": "completed"})
+        url = f"{self.url}?section=shipment&record={self.shipment.pk}"
+        approval_option = '<option value="approved">آماده تخصیص</option>'
+        self.assertContains(self.client.get(url), approval_option, html=True)
+        self.client.post(url, {"action": "transition", "record": self.shipment.pk, "status": "completed"})
         self.shipment.refresh_from_db()
         self.assertEqual(self.shipment.status, "pending")
-        self.client.post(self.url, {"action": "transition", "record": self.shipment.pk, "status": "approved"})
+        self.client.post(url, {"action": "transition", "record": self.shipment.pk, "status": "approved"})
         self.shipment.refresh_from_db()
         self.assertEqual(self.shipment.status, "approved")
         self.assertTrue(AuditLog.objects.filter(action="shipment.approved").exists())

@@ -19,7 +19,7 @@
         if (!match) return raw;
         return match[1] + match[2].replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (match[3] || "");
     };
-    const moment = window.AlamutJalali?.default;
+    const moment = window.moment;
     const tehranClock = new Intl.DateTimeFormat("en-GB", {
         timeZone: "Asia/Tehran", year: "numeric", month: "numeric", day: "numeric",
         hour: "numeric", minute: "numeric", hourCycle: "h23",
@@ -44,6 +44,32 @@
     document.querySelectorAll("time[data-jalali][datetime]").forEach((element) => {
         const label = formatJalali(element.dateTime);
         if (label) element.textContent = label;
+    });
+
+    document.querySelectorAll("input.vDateField").forEach((input) => {
+        const label = input.value && formatJalali(input.value);
+        if (label) input.value = label;
+        input.classList.remove("vDateField");
+        input.classList.add("alamut-jalali-input");
+        input.inputMode = "numeric";
+        input.placeholder = "۱۴۰۵/۰۱/۰۱";
+        input.dir = "ltr";
+        const isoValue = () => {
+            const raw = toAscii(input.value.trim());
+            const parts = raw.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/);
+            if (!parts) return "";
+            const source = [parts[1], parts[2].padStart(2, "0"), parts[3].padStart(2, "0")].join("/");
+            const date = moment.utc(source, "jYYYY/jMM/jDD", true).locale("en");
+            return date.isValid() && date.format("jYYYY/jMM/jDD") === source ? date.format("YYYY-MM-DD") : "";
+        };
+        const validate = () => {
+            input.setCustomValidity(!input.value.trim() || isoValue() ? "" : "تاریخ شمسی معتبر وارد کنید.");
+        };
+        input.addEventListener("input", validate);
+        validate();
+        input.form?.addEventListener("formdata", ({ formData }) => {
+            if (!input.disabled && formData.has(input.name)) formData.set(input.name, isoValue());
+        });
     });
 
 

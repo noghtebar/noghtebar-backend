@@ -1,4 +1,29 @@
 (() => {
+  for (const form of document.querySelectorAll("[data-inspection-review]")) {
+    const note = form.elements.namedItem("note");
+    const error = form.querySelector("[data-inspection-note-error]");
+    const showNoteError = () => {
+      error.hidden = false;
+      note.setAttribute("aria-invalid", "true");
+      note.focus();
+    };
+    note.addEventListener("invalid", (event) => {
+      event.preventDefault();
+      showNoteError();
+    });
+    note.addEventListener("input", () => {
+      if (note.value.trim().length >= 3) {
+        error.hidden = true;
+        note.removeAttribute("aria-invalid");
+      }
+    });
+    form.addEventListener("submit", (event) => {
+      if (event.submitter?.value !== "items" && note.value.trim().length < 3) {
+        event.preventDefault();
+        showNoteError();
+      }
+    });
+  }
   const chat = document.querySelector("[data-live-chat]");
   const tickets = new Map(
     Array.from(document.querySelectorAll("[data-live-ticket]"), (row) => [
@@ -61,7 +86,7 @@
   }
 
   document.addEventListener("submit", (event) => {
-    if (event.target !== form && event.target.method === "post") submitting = true;
+    if (!event.defaultPrevented && event.target !== form && event.target.method === "post") submitting = true;
   });
 
   function renderMessages(list, rows) {
@@ -198,8 +223,10 @@
   const syncWhenVisible = () => { if (!document.hidden) reconcile(); };
   document.addEventListener("visibilitychange", syncWhenVisible);
   window.addEventListener("online", syncWhenVisible);
+  const refreshPeriod = document.querySelector('[data-waybill-state="issued"]') ? 5000
+    : document.querySelector("[data-ops-live], [data-live-shipment-status]") ? 10000 : 60000;
   setInterval(() => {
-    if (Date.now() - lastSync >= (ready ? 60000 : 15000)) syncWhenVisible();
+    if (Date.now() - lastSync >= (ready ? refreshPeriod : Math.min(refreshPeriod, 15000))) syncWhenVisible();
   }, 5000);
   window.addEventListener("pagehide", () => {
     clearTimeout(retry);

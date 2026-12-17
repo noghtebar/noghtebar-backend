@@ -30,7 +30,7 @@ class HostAccess:
                 if not (
                     role == "operator"
                     and request.user.is_superuser
-                    and path.startswith(("/django-admin/", "/api/credentials/"))
+                    and path.startswith(("/django-admin/", "/api/credentials/", "/api/draft-photos/dossier/"))
                 ):
                     return JsonResponse(
                         {"detail": "با حساب همین برنامه وارد شوید.", "code": "not_authenticated"},
@@ -77,7 +77,9 @@ class HostAccess:
             if (
                 role == "operator"
                 and request.user.is_superuser
-                and path.startswith(("/django-admin", "/api/credentials/"))
+                and (path == "/api/draft-photos/dossier" or path.startswith(
+                    ("/django-admin", "/api/credentials/", "/api/draft-photos/dossier/")
+                ))
             ):
                 return self.get_response(request)
             return JsonResponse(

@@ -26,6 +26,7 @@ from .input_validation import (
     SMS_CODE_LENGTH,
     normalize_phone,
 )
+from .verification_order import DRIVER_CASE_TIME, dossier_order
 from .models import (
     AccountSecurity,
     DriverProfile,
@@ -279,8 +280,8 @@ class AlamutAdminSite(admin.AdminSite):
                 **row, "age_seconds": max(0, int((now - row["oldest"]).total_seconds())),
             } for row in kinds],
             "overdue": awaiting.filter(acknowledge_by__lte=now).count(),
-            "awaiting": awaiting.order_by("acknowledge_by")[:50],
-            "confirmed": urgent.filter(acknowledged_at__isnull=False).order_by("-acknowledged_at")[:25],
+            "awaiting": awaiting.order_by("-created_at", "-pk")[:50],
+            "confirmed": urgent.filter(acknowledged_at__isnull=False).order_by("-acknowledged_at", "-pk")[:25],
         })
 
     def driver_map(self, request):
@@ -440,7 +441,7 @@ class AlamutAdminSite(admin.AdminSite):
                         ),
                     )
                 )
-                .order_by("-id"), selected,
+                .order_by("-created_at", "-pk"), selected,
             ))
             status_labels = dict(Shipment.Status.choices)
             for shipment in shipments:
@@ -464,17 +465,17 @@ class AlamutAdminSite(admin.AdminSite):
             "inspectors": User.objects.filter(role="inspector", is_active=True)
             if shipments
             else [],
-            "queue": DriverProfile.objects.select_related("user").filter(
-                status="submitted"
-            )
+            "queue": DriverProfile.objects.select_related("user")
+            .filter(status="submitted")
+            .order_by(*dossier_order("submitted", DRIVER_CASE_TIME))
             if not selected and "verification" in caps
             else [],
-            "invoices": operations_for(Invoice.objects.select_related("shipment").order_by("-id"), selected)
+            "invoices": operations_for(Invoice.objects.select_related("shipment").order_by("-created_at", "-pk"), selected)
             if "finance" in caps and section in (None, "invoice")
             else [],
-            "leads": operations_for(Lead.objects.order_by("-id"), selected)
+            "leads": operations_for(Lead.objects.order_by("-created_at", "-pk"), selected)
             if "crm" in caps and section in (None, "lead") else [],
-            "tickets": operations_for(Ticket.objects.prefetch_related("messages__author").order_by("-id"), selected)
+            "tickets": operations_for(Ticket.objects.prefetch_related("messages__author").order_by("-created_at", "-pk"), selected)
             if section in (None, "ticket") else [],
             "review": review,
             "monitoring": monitoring,

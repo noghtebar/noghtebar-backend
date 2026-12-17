@@ -1,7 +1,7 @@
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models.functions import Coalesce
+from django.db.models import DateTimeField, F
 from django.http import FileResponse, Http404
 from django.shortcuts import redirect
 from django.template.response import TemplateResponse
@@ -15,11 +15,24 @@ from rest_framework.exceptions import ValidationError as ReviewValidationError
 from .operations import IDENTITY_PAIRS, required_credentials, driver_position, review_single_credential
 from .services import audit, mark_dossier_seen
 from .user_admin import AlamutUserAdmin
+from .verification_order import DRIVER_CASE_TIME, dossier_order
 from .models import *
 
 
 class CapabilityAdmin(admin.ModelAdmin):
     capability = None
+
+    def get_ordering(self, request):
+        ordering = super().get_ordering(request)
+        if ordering:
+            return ordering
+        dated_fields = {
+            field.name for field in self.model._meta.fields if isinstance(field, DateTimeField)
+        }
+        for field in ("observed_at", "uploaded_at", "created_at", "updated_at"):
+            if field in dated_fields:
+                return F(field).desc(nulls_last=True), "-pk"
+        return ordering
 
     def allowed(self, request):
         return request.user.is_superuser or (
@@ -63,15 +76,21 @@ class DossierAdmin(CapabilityAdmin):
     list_filter = ("status",)
     list_select_related = ("user",)
     list_per_page = 50
+    sortable_by = ()
+    pending_status = OwnerIdentity.Status.PENDING
+    case_time_expression = F("updated_at")
 
-    @admin.display(description="نام و نام خانوادگی", ordering="user__last_name")
+    def get_ordering(self, request):
+        return dossier_order(self.pending_status, self.case_time_expression)
+
+    @admin.display(description="نام و نام خانوادگی")
     def person_name(self, case):
         return str(case.user)
 
     def submission_time(self, case):
         return case.updated_at
 
-    @admin.display(description="زمان پرونده", ordering="updated_at")
+    @admin.display(description="زمان پرونده")
     def case_time(self, case):
         stamp = timezone.localtime(self.submission_time(case))
         return format_html('<time data-jalali datetime="{}">{}</time>', stamp.isoformat(), stamp.strftime("%Y/%m/%d %H:%M"))
@@ -155,7 +174,8 @@ class DossierAdmin(CapabilityAdmin):
 @admin.register(DriverProfile)
 class DriverProfileAdmin(DossierAdmin):
     list_select_related = ("user", "reviewed_by")
-    ordering = ("-submitted_at", "-pk")
+    pending_status = "submitted"
+    case_time_expression = DRIVER_CASE_TIME
     vehicle_spec_labels = {
         "weight": "وزن قابل بارگیری",
         "length": "طول اتاق",
@@ -176,10 +196,6 @@ class DriverProfileAdmin(DossierAdmin):
 
     def submission_time(self, case):
         return case.submitted_at or case.updated_at
-
-    @admin.display(description="زمان پرونده", ordering=Coalesce("submitted_at", "updated_at"))
-    def case_time(self, case):
-        return super().case_time(case)
 
     def change_view(self, request, object_id, form_url="", extra_context=None):
         profile = self.get_object(request, object_id)
@@ -577,7 +593,6 @@ class ArticleAdmin(EditableCapabilityAdmin):
 
 @admin.register(OwnerIdentity)
 class OwnerIdentityAdmin(DossierAdmin):
-    ordering = ("-updated_at", "-pk")
     search_fields = ("user__first_name", "user__last_name", "user__phone", "user__username", "user__national_id")
 
     def changelist_view(self, request, extra_context=None):

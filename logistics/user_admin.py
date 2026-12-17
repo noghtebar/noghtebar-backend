@@ -33,6 +33,7 @@ from .models import (
     User,
 )
 from .services import audit
+from .verification_order import ACCOUNT_REVIEW_FILTERS, account_review_order
 
 REVIEW_LABELS = {
     "approved": "تأیید شده",
@@ -208,6 +209,11 @@ class AlamutUserAdmin(UserAdmin):
     ordering = ("-date_joined", "-pk")
     actions = None
 
+    def get_ordering(self, request):
+        if getattr(request.resolver_match, "url_name", None) == "logistics_user_changelist":
+            return account_review_order()
+        return super().get_ordering(request)
+
     add_fieldsets = UserAdmin.add_fieldsets + (
         (
             "مشخصات همکاری",
@@ -322,29 +328,9 @@ class AlamutUserAdmin(UserAdmin):
             return queryset.select_for_update()
         if route_name != "logistics_user_changelist":
             return queryset
-        owner = Q(role=User.Role.OWNER)
-        driver = Q(role=User.Role.DRIVER)
         return queryset.annotate(
             review_state=Case(
-                When(
-                    owner & Q(owner_identity__status=OwnerIdentity.Status.APPROVED)
-                    | driver & Q(driver_profile__status="approved", verified=True)
-                    | Q(
-                        role__in=(User.Role.INSPECTOR, User.Role.OPERATOR),
-                        verified=True,
-                    ),
-                    then=Value("approved"),
-                ),
-                When(
-                    owner & Q(owner_identity__status=OwnerIdentity.Status.PENDING)
-                    | driver & Q(driver_profile__status="submitted"),
-                    then=Value("pending"),
-                ),
-                When(
-                    owner & Q(owner_identity__status=OwnerIdentity.Status.REJECTED)
-                    | driver & Q(driver_profile__status="rejected"),
-                    then=Value("rejected"),
-                ),
+                *(When(condition, then=Value(status)) for status, condition in ACCOUNT_REVIEW_FILTERS.items()),
                 default=Value("incomplete"),
                 output_field=CharField(),
             )

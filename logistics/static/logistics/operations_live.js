@@ -1,4 +1,33 @@
 (() => {
+  if (document.querySelector("[data-ops-live]")) {
+    const edited = new WeakSet();
+    let refreshing = false;
+    document.addEventListener("input", (event) => {
+      const region = event.target.closest("[data-ops-live]");
+      if (region) edited.add(region);
+    });
+    const timer = setInterval(async () => {
+      if (refreshing || document.hidden) return;
+      refreshing = true;
+      try {
+        const response = await fetch(window.location.href, { cache: "no-store" });
+        if (!response.ok || response.redirected) return;
+        const parsed = new DOMParser().parseFromString(await response.text(), "text/html");
+        const updates = new Map(Array.from(parsed.querySelectorAll("[data-ops-live]"),
+          region => [region.dataset.opsLive, region]));
+        for (const region of document.querySelectorAll("[data-ops-live]")) {
+          if (edited.has(region) || region.contains(document.activeElement)) continue;
+          const updated = updates.get(region.dataset.opsLive);
+          if (updated && region.innerHTML !== updated.innerHTML) region.replaceWith(updated);
+        }
+      } catch {
+        // Retry on the next interval.
+      } finally {
+        refreshing = false;
+      }
+    }, 5000);
+    addEventListener("pagehide", () => clearInterval(timer), { once: true });
+  }
   const chat = document.querySelector("[data-live-chat]");
   const tickets = new Map(
     Array.from(document.querySelectorAll("[data-live-ticket]"), (row) => [

@@ -4,7 +4,7 @@ from django.contrib.auth import authenticate, login, logout, update_session_auth
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction, connection
-from django.db.models import Q, Sum, Count, Max
+from django.db.models import F, Q, Sum, Count, Max
 from django.http import FileResponse, HttpResponse
 from django.http.request import split_domain_port
 from django.middleware.csrf import get_token
@@ -29,6 +29,7 @@ from .realtime import enqueue, notify_document_rejection, notify_one, notify_man
 from .operations import validate_identity_image
 from .schema import *
 from .models import *
+from .verification_order import account_review_order, dossier_order
 from .serializers import *
 from .inspector_flow import (
     create_inspector,
@@ -1029,9 +1030,9 @@ def team(request):
     if request.user.role != "operator":
         raise PermissionDenied()
     users = (
-        User.objects.select_related("vehicle", "driver_profile")
+        User.objects.select_related("vehicle", "driver_profile", "owner_identity")
         .filter(is_active=True, role__in=["driver", "inspector", "owner"])
-        .order_by("role", "id")
+        .order_by(*account_review_order())
     )
     return Response(UserSerializer(users, many=True).data)
 
@@ -1247,9 +1248,9 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
             return OwnerIdentity.objects.none()
-        qs = OwnerIdentity.objects.select_related("user").prefetch_related("files").order_by("-updated_at", "-pk")
+        qs = OwnerIdentity.objects.select_related("user").prefetch_related("files")
         if self.request.user.role == "operator" or self.request.user.is_superuser:
-            return qs
+            return qs.order_by(*dossier_order(OwnerIdentity.Status.PENDING, F("updated_at")))
         return qs.filter(user=self.request.user)
 
     def retrieve(self, request, *args, **kwargs):

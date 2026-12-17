@@ -17,6 +17,7 @@ from drf_spectacular.utils import extend_schema
 from drf_spectacular.types import OpenApiTypes
 from .realtime import notify_document_rejection, notify_one
 from .models import *
+from .verification_order import DRIVER_CASE_TIME, dossier_order
 from .input_validation import LICENSE_NUMBER_ERROR, NATIONAL_ID_ERROR, digits_ok, national_id_ok
 from .serializers import LocalizedInputSerializer
 from .services import DOSSIER_LOCKED_MESSAGE, audit, dossier_locked, mark_dossier_seen, notify
@@ -820,10 +821,11 @@ def control_room(request):
                     "name": str(p.user),
                     "status": p.status,
                     "submitted_at": p.submitted_at,
+                    "case_at": p.submitted_at or p.updated_at,
                 }
                 for p in DriverProfile.objects.select_related("user")
                 .filter(status__in=["submitted", "rejected"])
-                .order_by("-submitted_at")[:100]
+                .order_by(*dossier_order("submitted", DRIVER_CASE_TIME))[:100]
             ],
         }
     )

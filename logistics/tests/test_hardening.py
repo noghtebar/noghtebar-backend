@@ -107,10 +107,17 @@ class BoundaryTests(TestCase):
             "license_number": "L1",
             "available": True,
         }
-        self.assertEqual(
-            self.client.put("/api/vehicle/", data, format="json").status_code, 200
-        )
-        self.assertEqual(self.client.get("/api/vehicle/").data["plate"], "boundary")
+        incomplete = self.client.put("/api/vehicle/", data, format="json")
+        self.assertEqual(incomplete.status_code, 400, incomplete.data)
+        self.assertIn("tractor_type", incomplete.data)
+        self.assertIn("trailer_type", incomplete.data)
+        data.update(tractor_type="single_truck", trailer_type="open", license_number="0123456789")
+        saved = self.client.put("/api/vehicle/", data, format="json")
+        self.assertEqual(saved.status_code, 200, saved.data)
+        vehicle = self.client.get("/api/vehicle/").data
+        self.assertEqual(vehicle["plate"], "boundary")
+        self.assertEqual(vehicle["tractor_type"], "single_truck")
+        self.assertEqual(vehicle["trailer_type"], "open")
         self.client.force_authenticate(self.owner)
         self.assertEqual(self.client.get("/api/vehicle/").status_code, 403)
 

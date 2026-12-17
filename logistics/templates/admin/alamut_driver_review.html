@@ -44,7 +44,13 @@
                 <dt>نوع گاری</dt><dd>{{ vehicle.trailer_type|default:"ثبت نشده" }}</dd>
                 <dt>شمارهٔ هوشمند</dt><dd><bdi>{{ vehicle.smart_card_number|default:"—" }}</bdi></dd>
                 <dt>پلاک</dt><dd><bdi>{{ vehicle.plate|default:"—" }}</bdi></dd>
-                <dt>ظرفیت (تن)</dt><dd>{{ vehicle.capacity|default_if_none:"—"|default:"—" }}</dd>
+                <dt>ظرفیت ثبت‌شده (تن)</dt><dd>{{ vehicle.capacity|default_if_none:"—"|default:"—" }}</dd>
+                {% if vehicle_standard %}
+                    <dt>ظرفیت استاندارد (تن)</dt><dd>{{ vehicle_standard.capacityTons }}</dd>
+                    {% if vehicle_standard.lengthCm %}<dt>طول استاندارد (سانتی‌متر)</dt><dd>{{ vehicle_standard.lengthCm }}</dd>{% endif %}
+                    {% if vehicle_standard.widthCm %}<dt>عرض استاندارد (سانتی‌متر)</dt><dd>{{ vehicle_standard.widthCm }}</dd>{% endif %}
+                    {% if vehicle_standard.heightCm %}<dt>ارتفاع استاندارد (سانتی‌متر)</dt><dd>{{ vehicle_standard.heightCm }}</dd>{% endif %}
+                {% endif %}
                 <dt>شمارهٔ گواهینامه</dt><dd><bdi>{% if profile.license_number %}{{ profile.license_number }}{% else %}{{ vehicle.license_number|default:"—" }}{% endif %}</bdi></dd>
                 <dt>پایان اعتبار گواهینامه</dt><dd>{{ profile.license_expiry|default_if_none:"—" }}</dd>
                 <dt>پایان اعتبار بیمه‌نامه</dt><dd>{{ profile.insurance_expiry|default_if_none:"—" }}</dd>

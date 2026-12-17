@@ -456,6 +456,24 @@ class ShipmentSerializer(LocalizedInputSerializer):
         def value(field):
             return data.get(field, getattr(self.instance, field, None))
 
+        schedule_changed = self.instance is None or any(
+            key in data and data[key] != getattr(self.instance, key)
+            for key in ("pickup_date", "pickup_window")
+        )
+        if schedule_changed:
+            now = timezone.localtime()
+            pickup_day = value("pickup_date")
+            if pickup_day is not None and pickup_day < now.date():
+                raise serializers.ValidationError({"pickup_date": "تاریخ بارگیری گذشته است."})
+            if pickup_day == now.date() and any(
+                part and int(part.split("-", 1)[0]) <= now.hour
+                for part in (value("pickup_window") or "").split(",")
+                if part in {"08-12", "12-16", "16-20", "20-24"}
+            ):
+                raise serializers.ValidationError({
+                    "pickup_window": "زمان شروع یکی از بازه‌های بارگیری گذشته است."
+                })
+
         tractor = value("tractor_type")
         if not tractor and (value("origin"), value("origin_province")) == (
             value("destination"), value("destination_province")

@@ -1023,6 +1023,14 @@ def vehicle(request):
     return Response(serializer.data)
 
 
+@extend_schema(responses=OpenApiTypes.OBJECT)
+@api_view(["GET"])
+def vehicle_standards(request):
+    from .vehicle_matching import VEHICLE_STANDARDS
+
+    return Response({"tractors": VEHICLE_STANDARDS})
+
+
 @extend_schema(responses=UserSerializer(many=True))
 @api_view(["GET"])
 def team(request):

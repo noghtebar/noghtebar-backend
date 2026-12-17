@@ -9,6 +9,7 @@ from django.urls import path, reverse
 from django.views.decorators.http import require_safe
 from django.utils import timezone
 from django.utils.html import format_html
+from .vehicle_matching import vehicle_standard
 from .admin_site import OPERATION_MODELS, call_api, operation_url, review_payload
 from .dossier_admin import DossierCorrectionForm
 from rest_framework.exceptions import ValidationError as ReviewValidationError
@@ -250,6 +251,7 @@ class DriverProfileAdmin(DossierAdmin):
                 "profile": profile,
                 "driver": driver,
                 "vehicle": vehicle,
+                "vehicle_standard": vehicle_standard(vehicle.tractor_type, vehicle.trailer_type) if vehicle else None,
                 "vehicle_specs": [(label, specs[key]) for key, label in self.vehicle_spec_labels.items() if specs.get(key)],
                 "document_groups": document_groups,
                 "profile_photo_url": self.profile_photo_url(profile),

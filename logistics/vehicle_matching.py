@@ -1,6 +1,7 @@
 import json
 import re
 from decimal import Decimal
+from pathlib import Path
 
 from django.db.models import Q
 
@@ -21,8 +22,10 @@ TRAILER_VARIANTS = {
     "trailer": set(TRAILER_LABELS) - (TRUCK_VARIANTS - {"dump", "refrigerated"}) - {"covered_big"},
 }
 HEIGHT_EXEMPT = {"open", "dump", "half_edge", "edged", "side_open"}
-# Standard capacities (tonnes) of the corresponding Old Project vehicle categories.
-STANDARD_CAPACITY = {"single_truck": 10, "tandem_truck": 15, "trailer": 27}
+with Path(__file__).with_name("vehicle_standards.json").open(encoding="utf-8") as catalog:
+    VEHICLE_STANDARDS = json.load(catalog)["tractors"]
+
+STANDARD_CAPACITY = {tractor: values["capacityTons"] for tractor, values in VEHICLE_STANDARDS.items()}
 
 
 def fold(value):
@@ -72,6 +75,15 @@ def registered_specs(value):
     return value if isinstance(value, dict) else {}
 
 
+def vehicle_standard(tractor_type, trailer_type):
+    tractor = resolve(tractor_type, TRACTOR_ALIASES)
+    trailer = resolve(trailer_type, TRAILER_ALIASES)
+    standard = VEHICLE_STANDARDS.get(tractor)
+    if standard is None:
+        return None
+    return {"capacityTons": standard["capacityTons"], **standard["trailers"].get(trailer, {})}
+
+
 def matching_shipments(vehicle):
     if not vehicle or not vehicle.available:
         return Q(pk__in=[])
@@ -94,12 +106,20 @@ def matching_shipments(vehicle):
         if selected_capacity is not None:
             capacity = min(capacity, selected_capacity)
     query = Q(weight__lte=capacity) & (legacy | exact)
-    for field, spec in (("length_m", "length"), ("width_m", "width"), ("height_m", "roomHeight")):
+    standard = vehicle_standard(tractor, trailer) or {}
+    for field, spec, dimension in (
+        ("length_m", "length", "lengthCm"),
+        ("width_m", "width", "widthCm"),
+        ("height_m", "roomHeight", "heightCm"),
+    ):
         if field == "height_m" and trailer in HEIGHT_EXEMPT:
             continue
-        upper = max_meters(specs.get(spec))
-        if upper is not None:
-            query &= Q(**{f"{field}__isnull": True}) | Q(**{f"{field}__lte": upper})
+        limits = [max_meters(specs.get(spec))]
+        if standard.get(dimension) is not None:
+            limits.append(Decimal(standard[dimension]) / 100)
+        limits = [limit for limit in limits if limit is not None]
+        if limits:
+            query &= Q(**{f"{field}__isnull": True}) | Q(**{f"{field}__lte": min(limits)})
     return query
 
 

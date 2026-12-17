@@ -134,7 +134,7 @@ def driver_market_enabled(user):
 TRANSITIONS = {
     "approved": ({"pending"}, {"operator"}),
     "en_route_pickup": ({"assigned"}, {"driver", "operator"}),
-    "arrived_pickup": ({"en_route_pickup", "on_hold"}, {"driver", "operator"}),
+    "arrived_pickup": ({"assigned", "en_route_pickup", "on_hold"}, {"driver", "operator"}),
     "loading": ({"assigned", "arrived_pickup"}, {"driver", "operator"}),
     "waybill": ({"arrived_pickup", "loading"}, {"operator"}),
     "in_transit": ({"loading", "waybill"}, {"driver", "operator"}),
@@ -184,7 +184,8 @@ def transition(shipment_id, user, target, note=""):
         if target == "arrived_pickup" and shipment.status == "on_hold" and user.role != "operator":
             raise PermissionDenied("خروج از توقف بازرسی فقط توسط اپراتور انجام می‌شود.")
         if (
-            target in ["en_route_pickup", "in_transit"]
+            (target in ["en_route_pickup", "in_transit"]
+             or (target == "arrived_pickup" and shipment.status == "assigned"))
             and (shipment.sensitive or shipment.requires_inspector)
             and not shipment.inspector_id
         ):

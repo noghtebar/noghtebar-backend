@@ -40,8 +40,8 @@
             <h2>خودرو و اعتبار مدارک</h2>
             <dl class="alamut-details">
                 <dt>نوع خودرو</dt><dd>{{ vehicle.get_kind_display|default:"—" }}</dd>
-                <dt>نوع کشنده</dt><dd>{{ vehicle.tractor_type|default:"—" }}</dd>
-                <dt>نوع گاری</dt><dd>{{ vehicle.trailer_type|default:"—" }}</dd>
+                <dt>نوع کشنده</dt><dd>{{ vehicle.tractor_type|default:"ثبت نشده" }}</dd>
+                <dt>نوع گاری</dt><dd>{{ vehicle.trailer_type|default:"ثبت نشده" }}</dd>
                 <dt>شمارهٔ هوشمند</dt><dd><bdi>{{ vehicle.smart_card_number|default:"—" }}</bdi></dd>
                 <dt>پلاک</dt><dd><bdi>{{ vehicle.plate|default:"—" }}</bdi></dd>
                 <dt>ظرفیت (تن)</dt><dd>{{ vehicle.capacity|default_if_none:"—"|default:"—" }}</dd>

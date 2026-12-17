@@ -11,6 +11,7 @@ from django.utils import timezone
 from django.utils.html import format_html
 from .admin_site import OPERATION_MODELS, call_api, operation_url, review_payload
 from .dossier_admin import DossierCorrectionForm
+from .vehicle_matching import vehicle_standard
 from rest_framework.exceptions import ValidationError as ReviewValidationError
 from .operations import IDENTITY_PAIRS, required_credentials, driver_position, review_single_credential
 from .services import audit, mark_dossier_seen
@@ -107,6 +108,9 @@ class DossierAdmin(CapabilityAdmin):
         form = DossierCorrectionForm(
             case, request.POST if request.method == "POST" else None, request.FILES,
         )
+        field = request.GET.get("field")
+        if request.method == "GET" and field in form.fields and not form.fields[field].widget.is_hidden:
+            form.fields[field].widget.attrs["autofocus"] = True
         if request.method == "POST" and form.is_valid():
             try:
                 form.save(request.user)
@@ -234,6 +238,7 @@ class DriverProfileAdmin(DossierAdmin):
                 continue
             group = document_groups[0 if kind in identity_kinds else 1]
             group["items"].append({
+                "kind": kind,
                 "label": label,
                 "required": kind in required,
                 "file": document,
@@ -250,6 +255,7 @@ class DriverProfileAdmin(DossierAdmin):
                 "profile": profile,
                 "driver": driver,
                 "vehicle": vehicle,
+                "vehicle_standard": vehicle_standard(vehicle.tractor_type, vehicle.trailer_type) if vehicle else None,
                 "vehicle_specs": [(label, specs[key]) for key, label in self.vehicle_spec_labels.items() if specs.get(key)],
                 "document_groups": document_groups,
                 "profile_photo_url": self.profile_photo_url(profile),
@@ -613,8 +619,8 @@ class OwnerIdentityAdmin(DossierAdmin):
         files = {file.slot: file for file in identity.files.all()}
         document_label = identity.get_id_type_display()
         documents = (
-            {"label": document_label, "file": files.get(OwnerKycFile.Slot.DOCUMENT)},
-            {"label": f"سلفی با {document_label}", "file": files.get(OwnerKycFile.Slot.SELFIE)},
+            {"label": document_label, "slot": OwnerKycFile.Slot.DOCUMENT, "file": files.get(OwnerKycFile.Slot.DOCUMENT)},
+            {"label": f"سلفی با {document_label}", "slot": OwnerKycFile.Slot.SELFIE, "file": files.get(OwnerKycFile.Slot.SELFIE)},
         )
         return TemplateResponse(request, "admin/alamut_owner_review.html", {
             **self.admin_site.each_context(request),

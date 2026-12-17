@@ -4,7 +4,7 @@ from math import asin, cos, radians, sin, sqrt
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError, PermissionDenied
-from .realtime import enqueue, notify_many, notify_one
+from .realtime import enqueue, invalidate_panel, notify_many, notify_one
 from .input_validation import digits_ok, national_id_ok, normalize_digits
 from .models import *
 
@@ -26,6 +26,18 @@ def audit(user, action, obj, detail=None):
     AuditLog.objects.create(
         actor=user, action=action, object_id=str(obj.pk), detail=detail or {}
     )
+    if isinstance(obj, (Shipment, Document, Invoice, Incident)):
+        shipment = obj if isinstance(obj, Shipment) else obj.shipment
+        invalidate_panel(
+            "shipment.changed",
+            {shipment.owner_id, shipment.driver_id, shipment.inspector_id},
+            operators=True,
+        )
+    elif isinstance(obj, (DriverProfile, DriverCredential, OwnerIdentity, Vehicle)):
+        member_id = obj.driver_id if isinstance(obj, (Vehicle, DriverCredential)) else obj.user_id
+        invalidate_panel("profile.changed", {member_id}, operators=True)
+    elif isinstance(obj, User) and action.startswith(("profile.", "user.")):
+        invalidate_panel("profile.changed", {obj.pk}, operators=True)
 
 
 def dossier_locked(case):
@@ -61,6 +73,13 @@ def notify(shipment, title, body="", *, priority=Notification.Priority.ROUTINE):
             for i in ids
         ]
     )
+
+
+def invalidate_offer(shipment):
+    recipients = set(
+        Notification.objects.filter(shipment=shipment, kind="offer").values_list("user_id", flat=True)
+    )
+    invalidate_panel("shipment.changed", recipients - {shipment.driver_id})
 
 
 def event(shipment, user, note):
@@ -134,7 +153,7 @@ def driver_market_enabled(user):
 TRANSITIONS = {
     "approved": ({"pending"}, {"operator"}),
     "en_route_pickup": ({"assigned"}, {"driver", "operator"}),
-    "arrived_pickup": ({"en_route_pickup", "on_hold"}, {"driver", "operator"}),
+    "arrived_pickup": ({"assigned", "en_route_pickup", "on_hold"}, {"driver", "operator"}),
     "loading": ({"assigned", "arrived_pickup"}, {"driver", "operator"}),
     "waybill": ({"arrived_pickup", "loading"}, {"operator"}),
     "in_transit": ({"loading", "waybill"}, {"driver", "operator"}),
@@ -184,7 +203,8 @@ def transition(shipment_id, user, target, note=""):
         if target == "arrived_pickup" and shipment.status == "on_hold" and user.role != "operator":
             raise PermissionDenied("خروج از توقف بازرسی فقط توسط اپراتور انجام می‌شود.")
         if (
-            target in ["en_route_pickup", "in_transit"]
+            (target in {"en_route_pickup", "in_transit"}
+             or (target == "arrived_pickup" and shipment.status == "assigned"))
             and (shipment.sensitive or shipment.requires_inspector)
             and not shipment.inspector_id
         ):
@@ -200,6 +220,7 @@ def transition(shipment_id, user, target, note=""):
             )
     if target == "delivered" and not shipment.delivery_otp:
         shipment.delivery_otp = f"{secrets.randbelow(900000) + 100000}"
+    was_offered = shipment.status == "approved"
     shipment.status = target
     shipment.save(
         update_fields=["status", "updated_at", "cancel_reason", "delivery_otp"]
@@ -212,6 +233,8 @@ def transition(shipment_id, user, target, note=""):
             shipment=shipment, defaults={"amount": shipment.price}
         )
     event(shipment, user, note or shipment.get_status_display())
+    if was_offered:
+        invalidate_offer(shipment)
     if target == "approved":
         from .driver_flow import notify_matching_drivers
 
@@ -249,6 +272,7 @@ def assign(shipment_id, user, driver, inspector, amount=None):
         shipment.price = amount
     shipment.save()
     event(shipment, user, "راننده و متصدی به محموله تخصیص داده شدند.")
+    invalidate_offer(shipment)
     return shipment
 
 

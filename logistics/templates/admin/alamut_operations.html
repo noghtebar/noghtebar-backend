@@ -1,10 +1,11 @@
 {% extends "admin/base_site.html" %}
 {% load static %}
-{% block extrahead %}{{ block.super }}<script defer src="{% static 'logistics/operations_live.js' %}"></script>{% endblock %}
+{% block extrahead %}{{ block.super }}<script defer src="{% static 'logistics/operations_live.js' %}?v=2"></script>{% endblock %}
 {% block extrastyle %}{{ block.super }}<style>
 .ops-section{padding:16px;margin-bottom:20px;border:1px solid var(--hairline-color);border-radius:10px}.ops-row{padding:16px 0;border-top:1px solid var(--hairline-color)}.ops-form{display:flex;gap:10px;align-items:end;flex-wrap:wrap}.ops-form label{display:grid;gap:5px}.ops-form input,.ops-form select,.ops-form button{min-height:44px;max-width:100%;box-sizing:border-box}.ops-form button{padding:10px 18px}.ops-doc{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}@media(max-width:600px){.ops-form{display:grid;grid-template-columns:1fr}.ops-form>*{width:100%}}
 </style>{% endblock %}
 {% block content %}
+<span data-ops-revision="{{ portal_revision }}" hidden></span>
 {% if selected %}<p><a href="{% url 'admin:alamut_operations' %}">بازگشت به همهٔ عملیات</a></p>{% endif %}
 {% if monitoring %}<section class="ops-section"><h2>رصد عملیات</h2>
 <p>درخواست‌های تازه: {{ monitoring.pending_shipments }} · در انتظار تخصیص: {{ monitoring.unassigned }} · رخدادهای باز: {{ monitoring.open_incidents }} · پیگیری‌های عقب‌افتاده: {{ monitoring.overdue_followups }}</p>
@@ -15,7 +16,7 @@
 {% if incidents %}<section class="ops-section"><h2>{% if selected %}رخداد{% else %}رخدادهای باز{% endif %}</h2><p><a href="{% url 'admin:logistics_incident_changelist' %}">همهٔ رخدادها</a></p>{% for item in incidents %}<article class="ops-row"><h3>{{ item.shipment.code }} · {{ item.get_kind_display }} · {{ item.get_severity_display }}</h3><p>{{ item.description }}</p>{% if item.status == "resolved" %}<p>نتیجهٔ رسیدگی: {{ item.resolution }}</p>{% else %}<form method="post" class="ops-form">{% csrf_token %}<input type="hidden" name="action" value="resolve"><input type="hidden" name="record" value="{{ item.id }}"><label>اقدام اصلاحی <textarea name="resolution" minlength="10" maxlength="3000" required></textarea></label><button>ثبت رفع رخداد</button></form>{% endif %}</article>{% endfor %}</section>{% endif %}
 {% if not selected and 'verification' in caps %}<section class="ops-section"><h2>صف پرونده‌های راننده</h2>
 {% for item in queue %}<p><a href="?driver={{ item.user_id }}">{{ item.user }} — {{ item.submitted_at }}</a> · <a href="{% url 'admin:logistics_driverprofile_change' item.pk %}">باز کردن پرونده</a></p>{% empty %}<p>پرونده‌ای در انتظار بررسی نیست.</p>{% endfor %}
-{% if review %}<h3>{{ review.user.name }}</h3><dl>{% for label,value in review.fields %}<dt>{{ label }}</dt><dd>{{ value|default:'—' }}</dd>{% endfor %}</dl><p>پلاک: {{ review.vehicle.plate }} · ظرفیت: {{ review.vehicle.capacity }} تن · شماره گواهینامه: {{ review.vehicle.license_number }}</p>
+{% if review %}<h3>{{ review.user.name }}</h3><dl>{% for label,value in review.fields %}<dt>{{ label }}</dt><dd>{{ value|default:'—' }}</dd>{% endfor %}</dl><p>پلاک: {{ review.vehicle.plate }} · ظرفیت ثبت‌شدهٔ خودرو: {{ review.vehicle.capacity }} تن{% if review.vehicle_standard %} · ظرفیت استاندارد: {{ review.vehicle_standard.capacityTons }} تن{% endif %} · شماره گواهینامه: {{ review.vehicle.license_number }}</p>
 <form method="post">{% csrf_token %}<input type="hidden" name="action" value="review"><input type="hidden" name="record" value="{{ review.user.id }}"><input type="hidden" name="submission" value="{{ review.submission }}">
 {% for doc in review.documents %}<div class="ops-doc"><a href="{{ doc.url }}">{{ doc.label }} — {{ doc.name }}</a><label>نتیجه <select name="document_{{ doc.id }}"><option value="pending">بررسی نشده</option><option value="approved">تأیید</option><option value="rejected">رد</option></select></label><label>دلیل رد <input name="reason_{{ doc.id }}" maxlength="1000"></label></div>{% endfor %}
 <div class="ops-form"><label>نتیجه پرونده <select name="status"><option value="approved">تأیید همکاری</option><option value="rejected">نیازمند اصلاح</option></select></label><label>توضیح <textarea name="note" maxlength="2000"></textarea></label><button type="submit">ثبت نتیجه بررسی</button></div></form>{% endif %}</section>{% endif %}

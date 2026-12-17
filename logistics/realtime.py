@@ -9,6 +9,16 @@ from .models import Complaint, Notification, PortalPushSubscription, RealtimeEve
 from .push import enabled as push_enabled
 
 
+PANEL_EVENTS = {"profile.changed", "shipment.changed"}
+
+
+def invalidate_panel(kind, user_ids, *, operators=False):
+    events = [RealtimeEvent(kind=kind, user_id=user_id) for user_id in user_ids if user_id]
+    if operators:
+        events.append(RealtimeEvent(kind=kind))
+    RealtimeEvent.objects.bulk_create(events)
+
+
 def enqueue(kind, *, user_id=None, resource_id=None, channel=""):
     RealtimeEvent.objects.create(
         kind=kind, user_id=user_id, resource_id=resource_id, channel=channel
@@ -82,6 +92,9 @@ def chat_group(shipment_id, channel):
 
 
 def recipients(kind, resource_id):
+    if kind in PANEL_EVENTS:
+        # Panel events carry no record ID or private data. Each read is authorized separately.
+        return set(User.objects.filter(role=User.Role.OPERATOR, is_active=True).values_list("pk", flat=True))
     model = Ticket if kind == "ticket.changed" else Complaint
     member = model.objects.filter(pk=resource_id).values_list("user_id", flat=True).first()
     if member is None:

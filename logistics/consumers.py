@@ -15,7 +15,7 @@ from django.http import HttpRequest
 
 from .models import Complaint, Shipment, Ticket
 from .local_panels import LOOPBACK
-from .realtime import chat_group, user_group
+from .realtime import PANEL_EVENTS, chat_group, user_group
 from .session_policy import session_expired
 
 logger = logging.getLogger(__name__)
@@ -63,7 +63,7 @@ def current_user(session_key):
 @database_sync_to_async
 def can_receive(user, payload):
     kind = payload["type"]
-    if kind in {"notifications.changed", "shipment.access.changed"}:
+    if kind in PANEL_EVENTS or kind in {"notifications.changed", "shipment.access.changed"}:
         return True
     if kind in {"ticket.changed", "complaint.changed"}:
         model = Ticket if kind == "ticket.changed" else Complaint

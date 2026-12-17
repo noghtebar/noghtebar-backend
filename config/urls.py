@@ -65,6 +65,7 @@ urlpatterns = [
     path("api/health/", v.health),
     path("api/dashboard/", v.dashboard),
     path("api/vehicle/", v.vehicle),
+    path("api/vehicle-standards/", v.vehicle_standards),
     path("api/team/", v.team),
     path("api/team/<int:pk>/verify/", v.verify_user),
     path("api/documents/<int:pk>/download/", v.download, name="shipment-document-download"),

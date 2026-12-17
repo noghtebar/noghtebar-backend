@@ -26,7 +26,9 @@ from .input_validation import (
     SMS_CODE_LENGTH,
     normalize_phone,
 )
+from .vehicle_matching import vehicle_standard
 from .models import (
+    AuditLog,
     AccountSecurity,
     DriverProfile,
     Incident,
@@ -342,6 +344,7 @@ class AlamutAdminSite(admin.AdminSite):
         )
 
     def operations(self, request):
+        revision = AuditLog.objects.order_by("-pk").values_list("pk", flat=True).first() or 0
         if request.user.role != "operator":
             raise PermissionDenied("برای عملیات حمل، حساب اپراتور انتخاب کنید.")
         caps = request.user.capabilities
@@ -409,6 +412,10 @@ class AlamutAdminSite(admin.AdminSite):
             driver = User.objects.filter(pk=driver_id, role="driver").first()
             if driver:
                 review = profile_data(driver)
+                vehicle = review.get("vehicle")
+                review["vehicle_standard"] = (
+                    vehicle_standard(vehicle["tractor_type"], vehicle["trailer_type"]) if vehicle else None
+                )
                 submitted_at = driver.driver_profile.submitted_at
                 review["submission"] = submitted_at.isoformat() if submitted_at else ""
                 labels = {
@@ -455,6 +462,7 @@ class AlamutAdminSite(admin.AdminSite):
             **self.each_context(request),
             "title": f"عملیات {selected._meta.verbose_name} · {selected}" if selected else "عملیات و پیگیری حمل",
             "caps": caps,
+            "portal_revision": revision,
             "section": section,
             "selected": selected,
             "shipments": shipments,

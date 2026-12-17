@@ -5,7 +5,8 @@
       Number(row.dataset.liveTicket), row,
     ]),
   );
-  if (!chat && !tickets.size) return;
+  const revision = document.querySelector("[data-ops-revision]");
+  if (!revision && !chat && !tickets.size) return;
 
   const picker = chat?.querySelector("[data-chat-channel]");
   const history = chat?.querySelector("[data-live-messages]");
@@ -19,6 +20,49 @@
   let delay = 500;
   let lastSync = Date.now();
   let readVersion = 0;
+  let workspaceTimer;
+  let readingWorkspace = false;
+  let submitting = false;
+
+  function hasDraft() {
+    return Array.from(document.querySelectorAll('form[method="post"] :is(select, textarea, input)')).some((field) => {
+      if (field.type === "hidden") return false;
+      if (field.type === "file") return field.files.length > 0;
+      if (["checkbox", "radio"].includes(field.type)) return field.checked !== field.defaultChecked;
+      if (field.tagName === "SELECT") {
+        const defaultIndex = Array.from(field.options).findIndex((option) => option.defaultSelected);
+        return field.selectedIndex !== Math.max(defaultIndex, 0);
+      }
+      return field.value !== field.defaultValue;
+    });
+  }
+
+  async function refreshWorkspace() {
+    if (!revision || readingWorkspace || submitting || document.hidden || hasDraft()) return;
+    readingWorkspace = true;
+    try {
+      const response = await fetch(location.href, { cache: "no-store" });
+      if (!response.ok) return;
+      const updated = new DOMParser().parseFromString(await response.text(), "text/html")
+        .querySelector("[data-ops-revision]");
+      if (updated && updated.dataset.opsRevision !== revision.dataset.opsRevision && !submitting && !hasDraft()) {
+        location.reload();
+      }
+    } catch {
+      // A later event or reconciliation will retry.
+    } finally {
+      readingWorkspace = false;
+    }
+  }
+
+  function scheduleWorkspaceRefresh() {
+    clearTimeout(workspaceTimer);
+    workspaceTimer = setTimeout(() => void refreshWorkspace(), 250);
+  }
+
+  document.addEventListener("submit", (event) => {
+    if (event.target !== form && event.target.method === "post") submitting = true;
+  });
 
   function renderMessages(list, rows) {
     list.replaceChildren(...rows.map(({ author_name, body }) => {
@@ -75,6 +119,7 @@
     lastSync = Date.now();
     void refreshChat();
     if (selectedTicket) void refreshTicket(selectedTicket);
+    scheduleWorkspaceRefresh();
   }
 
   function subscribe() {
@@ -108,6 +153,8 @@
         ["shipment.messages.changed", "chat.subscribed"].includes(event.type)
       ) {
         void refreshChat();
+      } else if (["shipment.changed", "profile.changed"].includes(event.type)) {
+        scheduleWorkspaceRefresh();
       } else if (event.type === "ticket.changed" && tickets.has(event.resource_id)) {
         void refreshTicket(tickets.get(event.resource_id));
       }
@@ -157,11 +204,13 @@
   window.addEventListener("pagehide", () => {
     clearTimeout(retry);
     clearTimeout(subscribeTimer);
+    clearTimeout(workspaceTimer);
     socket.onclose = null;
     socket.close();
   });
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) {
+      submitting = false;
       reconcile();
       connect();
     }

@@ -279,6 +279,7 @@ class ShipmentSerializer(LocalizedInputSerializer):
     digit_fields = ("recipient_phone", "recipient_national_id", "recipient_postal_code")
     market_preview_fields = (
         "id", "code", "title", "status", "origin", "destination", "vehicle_type",
+        "origin_province", "destination_province",
         "tractor_type", "trailer_type", "trailer_variants",
         "cargo_type", "packaging", "weight", "package_count", "length_m", "width_m",
         "height_m", "price", "pickup_date", "pickup_window", "urgency", "sensitive",
@@ -358,6 +359,7 @@ class ShipmentSerializer(LocalizedInputSerializer):
                 "origin_address",
                 "destination_address",
                 "recipient_name",
+                "recipient_is_self",
                 "recipient_phone",
                 "owner_name",
                 "events",

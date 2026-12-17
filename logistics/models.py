@@ -71,12 +71,12 @@ class User(AbstractUser):
         ).hexdigest()
 
     def get_full_name(self):
-        return " ".join((self.first_name + " " + self.last_name).split())
+        return " ".join(f"{self.first_name} {self.last_name}".split())
 
     def save(self, *args, **kwargs):
         update_fields = kwargs.get("update_fields")
         for field in ("first_name", "last_name"):
-            if update_fields is None or field in update_fields:
+            if field in self.__dict__ and (update_fields is None or field in update_fields):
                 setattr(self, field, " ".join(getattr(self, field).split()))
         return super().save(*args, **kwargs)
 

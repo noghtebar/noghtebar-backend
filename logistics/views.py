@@ -1019,7 +1019,9 @@ def vehicle(request):
             if user.verified:
                 user.verified = False
                 user.save(update_fields=["verified"])
-        serializer.save(driver=user)
+        vehicle = serializer.save(driver=user)
+        if vehicle_changed:
+            audit(user, "driver.vehicle", vehicle)
     return Response(serializer.data)
 
 
@@ -1314,6 +1316,7 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
             transaction.on_commit(lambda: previous.file.delete(save=False))
         identity.status = "pending" if identity.files.count() == 2 else "missing"
         identity.save(update_fields=["status", "updated_at"])
+        audit(user, "owner.document", identity)
         return Response(OwnerIdentitySerializer(identity).data)
 
     @action(detail=True, methods=["post"])
@@ -1328,6 +1331,7 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
         identity.status = "pending"
         identity.note = ""
         identity.save(update_fields=["status", "note", "updated_at"])
+        audit(user, "owner.submit", identity)
         return Response(OwnerIdentitySerializer(identity).data)
 
     @action(detail=True, methods=["post"])
@@ -1653,16 +1657,18 @@ def operations(request):
         raise PermissionDenied()
     return Response(
         {
-            "audit": list(
-                AuditLog.objects.select_related("actor").values(
-                    "id",
-                    "action",
-                    "object_id",
-                    "created_at",
-                    "actor__first_name",
-                    "detail",
-                )[:100]
-            ),
+            "audit": [
+                {
+                    "id": item.pk,
+                    "action": item.action,
+                    "object_id": item.object_id,
+                    "created_at": item.created_at,
+                    "actor__first_name": item.actor.first_name if item.actor else None,
+                    "actor_name": item.actor.get_full_name() if item.actor else "",
+                    "detail": item.detail,
+                }
+                for item in AuditLog.objects.select_related("actor")[:100]
+            ],
             "contacts": list(
                 ContactRequest.objects.order_by("-created_at").values()[:100]
             ),
@@ -1683,12 +1689,7 @@ def inspectors(request):
             inspector_public(row)
             for row in rows.select_related("user").order_by("user__first_name", "pk")
         ])
-    account = create_inspector(
-        request.user,
-        request.data.get("full_name"),
-        request.data.get("phone"),
-        request.data.get("notes", ""),
-    )
+    account = create_inspector(request.user, request.data)
     return Response(inspector_public(account), status=201)
 
 

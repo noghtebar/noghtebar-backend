@@ -39,6 +39,7 @@ from .models import (
 from .places import CITIES, CITY_PAIRS, DRIVER_CITIES, PROVINCE_CITIES, city_key, haversine, lookup, route_city_key
 from .vehicle_matching import matching_shipments, vehicle_matches
 from .services import (
+    invalidate_offer,
     ACTIVE_TRIP,
     GPS_STATUSES,
     audit,
@@ -144,6 +145,7 @@ def accept_shipment(user, shipment_id):
     shipment.save(update_fields=["driver", "status", "updated_at"])
     event(shipment, driver, "راننده مأموریت را قبول کرد.")
     audit(driver, "shipment.accept", shipment)
+    invalidate_offer(shipment)
     return shipment
 
 

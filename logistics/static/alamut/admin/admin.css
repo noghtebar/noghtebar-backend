@@ -258,3 +258,17 @@ body:has(#support-contact-dialog[open]) {
     font-weight: 800;
     white-space: nowrap;
 }
+
+.alamut-edit-row { grid-column: 1 / -1; min-inline-size: 0; }
+.alamut-edit-value {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-block-size: 44px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    overflow-wrap: anywhere;
+}
+.alamut-edit-value:hover { background: var(--darkened-bg); }
+.alamut-edit-value svg { flex: none; }

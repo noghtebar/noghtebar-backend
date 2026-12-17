@@ -235,16 +235,25 @@ def _split_name(full_name):
     return parts[0][:150], " ".join(parts[1:])[:150] or "متصدی"
 
 
+def inspector_name_parts(payload):
+    if not any(field in payload for field in ("first_name", "last_name")):
+        return _split_name(payload.get("full_name"))
+    parts = tuple(" ".join(str(payload.get(field) or "").split()) for field in ("first_name", "last_name"))
+    if any(not value or len(value) > 150 for value in parts):
+        raise ValidationError("نام و نام خانوادگی متصدی را کامل وارد کنید.")
+    return parts
+
+
 @transaction.atomic
-def create_inspector(user, full_name, phone, notes=""):
+def create_inspector(user, payload):
     if user.role != "operator":
         raise PermissionDenied()
-    phone = normalize_digits(phone)
+    phone = normalize_digits(payload.get("phone"))
     if not mobile_ok(phone):
         raise ValidationError(MOBILE_ERROR)
     if User.objects.filter(phone=phone).exists():
         raise ValidationError("این شماره قبلاً ثبت شده است.")
-    first, last = _split_name(full_name)
+    first, last = inspector_name_parts(payload)
     username = "inspector" + phone
     created = User(
         username=username,
@@ -257,7 +266,7 @@ def create_inspector(user, full_name, phone, notes=""):
     )
     created.set_unusable_password()
     created.save()
-    account = InspectorAccount.objects.create(user=created, notes=str(notes or "")[:500])
+    account = InspectorAccount.objects.create(user=created, notes=str(payload.get("notes") or "")[:500])
     audit(user, "inspector.create", created, {})
     return account
 
@@ -274,7 +283,14 @@ def update_inspector(user, inspector_id, payload):
         raise PermissionDenied()
     inspector = get_object_or_404(User.objects.select_for_update(), pk=inspector_id, role=User.Role.INSPECTOR)
     account, _ = InspectorAccount.objects.get_or_create(user=inspector)
-    if "full_name" in payload:
+    if {"first_name", "last_name"} & payload.keys():
+        first, last = inspector_name_parts({
+            "first_name": payload.get("first_name", inspector.first_name),
+            "last_name": payload.get("last_name", inspector.last_name),
+        })
+        inspector.first_name = first
+        inspector.last_name = last
+    elif "full_name" in payload:
         first, last = _split_name(payload.get("full_name"))
         inspector.first_name = first
         inspector.last_name = last

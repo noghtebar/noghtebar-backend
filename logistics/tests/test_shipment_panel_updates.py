@@ -4,7 +4,7 @@ from unittest.mock import patch
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from logistics.models import Shipment, User
+from logistics.models import RealtimeEvent, Shipment, User
 from logistics.serializers import ShipmentSerializer
 from logistics.services import transition
 
@@ -46,6 +46,17 @@ class ShipmentPanelUpdatesTests(TestCase):
         result = transition(self.shipment.pk, self.driver, "arrived_pickup")
         self.assertEqual(result.status, "arrived_pickup")
         self.assertEqual(result.events.last().status, "arrived_pickup")
+        for user_id in (self.owner.pk, self.driver.pk, None):
+            self.assertTrue(RealtimeEvent.objects.filter(kind="shipment.changed", user_id=user_id).exists())
+
+    def test_profile_changes_invalidate_the_account_and_operations(self):
+        client = APIClient()
+        client.force_authenticate(self.owner)
+        response = client.patch("/api/auth/me/", {"first_name": "محمد   علی"}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["name"], "محمد علی احمدی نژاد")
+        for user_id in (self.owner.pk, None):
+            self.assertTrue(RealtimeEvent.objects.filter(kind="profile.changed", user_id=user_id).exists())
 
     def test_account_full_name_and_vehicle_standards_are_consistent(self):
         self.owner.refresh_from_db()

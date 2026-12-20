@@ -1,0 +1,59 @@
+{% extends "admin/base_site.html" %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">پیشخوان</a>
+    &rsaquo; {% if form %}<a href="{% url 'admin:alamut_inspector_dossiers' %}">پرونده‌های متصدی</a>
+    &rsaquo; {% endif %}{{ title }}
+</div>
+{% endblock %}
+
+{% block content %}
+{% if form %}
+    {% if inspector %}
+    <p><a href="{% url 'admin:logistics_inspection_changelist' %}?inspector__id__exact={{ inspector.pk }}">سوابق بازرسی متصدی</a></p>
+    {% endif %}
+    <form method="post">
+        {% csrf_token %}
+        {{ form.as_p }}
+        <div class="submit-row">
+            <a href="{% url 'admin:alamut_inspector_dossiers' %}">انصراف</a>
+            <input type="submit" value="ذخیرهٔ پرونده">
+        </div>
+    </form>
+{% else %}
+    <ul class="object-tools">
+        <li><a href="{% url 'admin:alamut_inspector_add' %}" class="addlink">افزودن متصدی</a></li>
+    </ul>
+    <form method="get" id="toolbar">
+        <label for="inspector-search">جست‌وجوی نام یا موبایل</label>
+        <input type="search" id="inspector-search" name="q" value="{{ search }}">
+        <input type="submit" value="جست‌وجو">
+    </form>
+    <div class="alamut-table-wrap">
+        <table>
+            <thead>
+                <tr><th scope="col">نام و نام خانوادگی</th><th scope="col">شمارهٔ همراه</th><th scope="col">وضعیت حساب</th></tr>
+            </thead>
+            <tbody>
+                {% for inspector in page %}
+                <tr>
+                    <th scope="row"><a href="{% url 'admin:alamut_inspector_change' inspector.pk %}">{{ inspector.get_full_name|default:inspector.phone }}</a></th>
+                    <td dir="ltr">{{ inspector.phone }}</td>
+                    <td>{{ inspector.is_active|yesno:"فعال,غیرفعال" }}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="3">متصدی‌ای پیدا نشد.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if page.has_other_pages %}
+    <p class="paginator">
+        {% if page.has_previous %}<a href="?q={{ search|urlencode }}&amp;page={{ page.previous_page_number }}">قبلی</a>{% endif %}
+        صفحهٔ {{ page.number }} از {{ page.paginator.num_pages }}
+        {% if page.has_next %}<a href="?q={{ search|urlencode }}&amp;page={{ page.next_page_number }}">بعدی</a>{% endif %}
+    </p>
+    {% endif %}
+{% endif %}
+{% endblock %}

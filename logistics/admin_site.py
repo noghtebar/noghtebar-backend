@@ -1,4 +1,5 @@
 import json
+from functools import partial
 from urllib.parse import urlencode
 
 from django import forms
@@ -44,6 +45,7 @@ from .models import (
     User,
 )
 from .inspector_flow import can_assign_inspector, can_review_inspection, inspection_review_rows
+from .inspector_admin import can_manage_inspector_dossiers, inspector_dossier, inspector_dossiers
 from .realtime import notify_one
 from .services import TRANSITIONS, audit
 
@@ -246,12 +248,25 @@ class AlamutAdminSite(admin.AdminSite):
         phone = settings.SUPPORT_PHONE
         return {
             **super().each_context(request),
+            "can_manage_inspector_dossiers": can_manage_inspector_dossiers(request.user),
             "support_phone": phone,
             "support_phone_display": phone.translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")),
         }
 
     def get_urls(self):
         return [
+            path(
+                "inspectors/", self.admin_view(partial(inspector_dossiers, site=self)),
+                name="alamut_inspector_dossiers",
+            ),
+            path(
+                "inspectors/add/", self.admin_view(partial(inspector_dossier, site=self)),
+                name="alamut_inspector_add",
+            ),
+            path(
+                "inspectors/<int:inspector_id>/", self.admin_view(partial(inspector_dossier, site=self)),
+                name="alamut_inspector_change",
+            ),
             path(
                 "send-notification/", self.admin_view(self.send_notification),
                 name="alamut_send_notification",

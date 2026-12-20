@@ -580,6 +580,12 @@ def normalize_login_phone(phone):
     return phone
 
 
+def expire_phone_codes(phones):
+    now = timezone.now()
+    for records in (PhoneLoginCode, AdminPhoneLoginCode):
+        records.objects.filter(phone__in=phones, expires_at__gt=now).update(expires_at=now)
+
+
 def check_public_phone_role(user, role):
     if (
         user

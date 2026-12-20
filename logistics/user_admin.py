@@ -9,7 +9,6 @@ from django.http import Http404
 from django.shortcuts import redirect
 from django.template.response import TemplateResponse
 from django.urls import path, reverse
-from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.debug import sensitive_post_parameters
 
@@ -23,13 +22,12 @@ from .input_validation import (
     normalize_phone,
     postal_code_ok,
 )
+from .driver_flow import expire_phone_codes
 from .inspector_flow import unassign_open_inspections
 from .models import (
-    AdminPhoneLoginCode,
     DriverProfile,
     InspectorAccount,
     OwnerIdentity,
-    PhoneLoginCode,
     Shipment,
     User,
 )
@@ -535,12 +533,8 @@ class AlamutUserAdmin(LocalizedAdminColumns, UserAdmin):
         setattr(user, operation, value)
         user.save(update_fields=update_fields)
 
-        now = timezone.now()
         phones = (previous, value) if operation == "phone" else (user.phone,)
-        for records in (PhoneLoginCode, AdminPhoneLoginCode):
-            records.objects.filter(phone__in=phones, expires_at__gt=now).update(
-                expires_at=now
-            )
+        expire_phone_codes(phones)
         if operation == "role":
             user.groups.clear()
             user.user_permissions.clear()

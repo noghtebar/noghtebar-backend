@@ -239,9 +239,22 @@ class AlamutAdminSite(admin.AdminSite):
     def get_app_list(self, request, app_label=None):
         apps = super().get_app_list(request, app_label)
         for app in apps:
-            for entry in app["models"]:
+            entries = app["models"]
+            for entry in entries:
                 if entry["object_name"] == "OwnerIdentity":
                     entry["name"] = "مدارک صاحب بار"
+            if app["app_label"] == "logistics" and can_manage_inspector_dossiers(request.user):
+                position = next(
+                    (i + 1 for i, entry in enumerate(entries) if entry["object_name"] == "DriverProfile"),
+                    len(entries),
+                )
+                entries.insert(position, {
+                    "name": "پرونده‌های متصدی",
+                    "object_name": "InspectorDossiers",
+                    "admin_url": reverse("admin:alamut_inspector_dossiers", current_app=self.name),
+                    "add_url": reverse("admin:alamut_inspector_add", current_app=self.name),
+                    "view_only": False,
+                })
         return apps
 
     def each_context(self, request):

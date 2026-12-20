@@ -85,6 +85,17 @@ class InspectorDossierTests(TestCase):
                 ).status_code, 404,
             )
 
+    def test_inspector_menu_is_directly_below_driver_dossiers(self):
+        response = self.client.get(reverse("admin:index"))
+        logistics = next(
+            app for app in response.context["available_apps"] if app["app_label"] == "logistics"
+        )
+        entries = logistics["models"]
+        driver = next(i for i, entry in enumerate(entries) if entry["object_name"] == "DriverProfile")
+        self.assertEqual(entries[driver + 1]["name"], "پرونده‌های متصدی")
+        self.assertEqual(entries[driver + 1]["admin_url"], self.index_url)
+        self.assertContains(response, 'class="model-inspectordossiers"')
+
     @override_settings(DEBUG=False, LOCAL_LOGIN_CODES=False, DEMO_ENABLED=False)
     def test_edit_legacy_inspector_revokes_login_when_disabled(self):
         person = User.objects.create_user(

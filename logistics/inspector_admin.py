@@ -35,10 +35,6 @@ class InspectorDossierForm(forms.Form):
     )
 
 
-class InspectorDossierChangeForm(InspectorDossierForm):
-    is_active = forms.BooleanField(label="حساب فعال است", required=False)
-
-
 @require_safe
 def inspector_dossiers(request, site):
     if not can_manage_inspector_dossiers(request.user):
@@ -70,24 +66,27 @@ def inspector_dossier(request, site, inspector_id=None):
 
     inspector = None
     initial = {}
-    form_class = InspectorDossierForm
     if inspector_id is not None:
         inspector = get_object_or_404(
             User.objects.select_related("inspector_account"),
             pk=inspector_id,
             role=User.Role.INSPECTOR,
-                is_staff=False,
-                is_superuser=False,
+            is_staff=False,
+            is_superuser=False,
         )
+        status = request.POST.get("account_status")
+        if request.method == "POST" and status in ("activate", "deactivate"):
+            update_inspector(request.user, inspector.pk, {"is_active": status == "activate"})
+            messages.success(request, "وضعیت حساب متصدی ذخیره شد.")
+            return redirect("admin:alamut_inspector_dossiers")
+
         initial = {
             field: getattr(inspector, field)
-            for field in ("first_name", "last_name", "phone", "is_active")
+            for field in ("first_name", "last_name", "phone")
         }
         account = getattr(inspector, "inspector_account", None)
         initial["notes"] = account.notes if account else ""
-        form_class = InspectorDossierChangeForm
-
-    form = form_class(request.POST if request.method == "POST" else None, initial=initial)
+    form = InspectorDossierForm(request.POST if request.method == "POST" else None, initial=initial)
     if form.is_valid():
         try:
             if inspector is None:

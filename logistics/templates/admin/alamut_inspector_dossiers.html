@@ -12,6 +12,17 @@
 {% if form %}
     {% if inspector %}
     <p><a href="{% url 'admin:logistics_inspection_changelist' %}?inspector__id__exact={{ inspector.pk }}">سوابق بازرسی متصدی</a></p>
+    <form method="post">
+        {% csrf_token %}
+        <p>
+            وضعیت حساب {{ inspector.is_active|yesno:"فعال,غیرفعال" }}
+            {% if inspector.is_active %}
+            <button type="submit" name="account_status" value="deactivate">غیرفعال کردن حساب</button>
+            {% else %}
+            <button type="submit" name="account_status" value="activate">فعال کردن حساب</button>
+            {% endif %}
+        </p>
+    </form>
     {% endif %}
     <form method="post">
         {% csrf_token %}

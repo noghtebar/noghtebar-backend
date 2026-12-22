@@ -96,6 +96,42 @@ class InspectorDossierTests(TestCase):
         self.assertEqual(entries[driver + 1]["admin_url"], self.index_url)
         self.assertContains(response, 'class="model-inspectordossiers"')
 
+    def test_saving_note_from_stale_form_does_not_reactivate_inspector(self):
+        self.assertRedirects(self.client.post(self.add_url, self.data), self.index_url)
+        person = User.objects.get(phone="09123456789", role=User.Role.INSPECTOR)
+        change_url = reverse("admin:alamut_inspector_change", args=[person.pk])
+        other_operator = User.objects.create_user(
+            username="dispatcher", phone="09120001705", role=User.Role.OPERATOR, is_staff=True
+        )
+        note_editor = Client()
+        note_editor.force_login(other_operator)
+        stale_page = note_editor.get(change_url)
+        self.assertEqual(stale_page.status_code, 200)
+        self.assertTrue(stale_page.context["inspector"].is_active)
+
+        details = {**self.data, "phone": person.phone}
+        self.assertRedirects(
+            self.client.post(change_url, {**details, "account_status": "deactivate"}),
+            self.index_url,
+        )
+        person.refresh_from_db()
+        self.assertFalse(person.is_active)
+        revision = person.session_revision
+
+        self.assertRedirects(
+            note_editor.post(change_url, {**details, "notes": "یادداشت جدید", "is_active": "on"}),
+            self.index_url,
+        )
+        person.refresh_from_db()
+        self.assertFalse(person.is_active)
+        self.assertEqual(person.session_revision, revision)
+        self.assertEqual(person.inspector_account.notes, "یادداشت جدید")
+        self.assertRedirects(
+            self.client.post(change_url, {"account_status": "activate"}), self.index_url
+        )
+        person.refresh_from_db()
+        self.assertTrue(person.is_active)
+
     @override_settings(DEBUG=False, LOCAL_LOGIN_CODES=False, DEMO_ENABLED=False)
     def test_edit_legacy_inspector_revokes_login_when_disabled(self):
         person = User.objects.create_user(
@@ -104,13 +140,17 @@ class InspectorDossierTests(TestCase):
         change_url = reverse("admin:alamut_inspector_change", args=[person.pk])
         self.assertEqual(self.client.get(change_url).status_code, 200)
         self.assertFalse(InspectorAccount.objects.filter(user=person).exists())
+        self.assertRedirects(
+            self.client.post(change_url, {**self.data, "phone": person.phone}),
+            self.index_url,
+        )
         panel = Client()
         panel.force_login(person)
         with patch("logistics.sms.send_pattern_sms", return_value={"sent": True}) as send:
             payload = {"phone": person.phone, "role": User.Role.INSPECTOR}
             self.assertEqual(panel.post("/api/auth/otp/request/", payload).status_code, 200)
             self.assertRedirects(
-                self.client.post(change_url, {**self.data, "phone": person.phone}),
+                self.client.post(change_url, {"account_status": "deactivate"}),
                 self.index_url,
             )
             person.refresh_from_db()

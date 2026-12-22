@@ -24,6 +24,14 @@
         </p>
     </form>
     {% endif %}
+    {% if phone_form %}
+    <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="change_phone" value="1">
+        {{ phone_form.as_p }}
+        <button type="submit">ذخیرهٔ شمارهٔ ورود</button>
+    </form>
+    {% endif %}
     <form method="post">
         {% csrf_token %}
         {{ form.as_p }}

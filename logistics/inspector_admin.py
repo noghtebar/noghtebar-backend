@@ -21,18 +21,25 @@ def can_manage_inspector_dossiers(user):
     )
 
 
-class InspectorDossierForm(forms.Form):
-    first_name = forms.CharField(label="نام", max_length=150)
-    last_name = forms.CharField(label="نام خانوادگی", max_length=150)
+class InspectorPhoneForm(forms.Form):
     phone = forms.CharField(
         label="شمارهٔ همراه",
         max_length=32,
         widget=forms.TextInput(attrs={"dir": "ltr", "inputmode": "tel"}),
         help_text="متصدی با همین شماره در پنل خودش کد ورود می‌گیرد.",
     )
+
+
+class InspectorDossierForm(forms.Form):
+    first_name = forms.CharField(label="نام", max_length=150)
+    last_name = forms.CharField(label="نام خانوادگی", max_length=150)
     notes = forms.CharField(
         label="یادداشت", max_length=500, required=False, widget=forms.Textarea(attrs={"rows": 3})
     )
+
+
+class InspectorDossierCreateForm(InspectorDossierForm, InspectorPhoneForm):
+    field_order = ("first_name", "last_name", "phone", "notes")
 
 
 @require_safe
@@ -64,9 +71,13 @@ def inspector_dossier(request, site, inspector_id=None):
     if not can_manage_inspector_dossiers(request.user):
         raise PermissionDenied
 
+    data = request.POST if request.method == "POST" else None
     inspector = None
-    initial = {}
-    if inspector_id is not None:
+    phone_form = None
+    changing_phone = False
+    if inspector_id is None:
+        form = InspectorDossierCreateForm(data)
+    else:
         inspector = get_object_or_404(
             User.objects.select_related("inspector_account"),
             pk=inspector_id,
@@ -74,41 +85,51 @@ def inspector_dossier(request, site, inspector_id=None):
             is_staff=False,
             is_superuser=False,
         )
-        status = request.POST.get("account_status")
-        if request.method == "POST" and status in ("activate", "deactivate"):
+        status = data.get("account_status") if data is not None else None
+        if status in ("activate", "deactivate"):
             update_inspector(request.user, inspector.pk, {"is_active": status == "activate"})
             messages.success(request, "وضعیت حساب متصدی ذخیره شد.")
             return redirect("admin:alamut_inspector_dossiers")
 
-        initial = {
-            field: getattr(inspector, field)
-            for field in ("first_name", "last_name", "phone")
-        }
+        changing_phone = data is not None and data.get("change_phone") == "1"
+        phone_form = InspectorPhoneForm(
+            data if changing_phone else None, initial={"phone": inspector.phone}
+        )
         account = getattr(inspector, "inspector_account", None)
-        initial["notes"] = account.notes if account else ""
-    form = InspectorDossierForm(request.POST if request.method == "POST" else None, initial=initial)
-    if form.is_valid():
+        form = InspectorDossierForm(None if changing_phone else data, initial={
+            "first_name": inspector.first_name,
+            "last_name": inspector.last_name,
+            "notes": account.notes if account else "",
+        })
+
+    submitted_form = phone_form if changing_phone else form
+    if submitted_form.is_valid():
         try:
             if inspector is None:
-                create_inspector(request.user, form.cleaned_data)
-            elif form.has_changed():
-                changes = {field: form.cleaned_data[field] for field in form.changed_data}
+                create_inspector(request.user, submitted_form.cleaned_data)
+            elif submitted_form.has_changed():
+                changes = {
+                    field: submitted_form.cleaned_data[field]
+                    for field in submitted_form.changed_data
+                }
                 update_inspector(request.user, inspector.pk, changes)
         except ValidationError as error:
             for detail in error.detail:
-                form.add_error(None, str(detail))
+                submitted_form.add_error("phone" if changing_phone else None, str(detail))
         except IntegrityError:
-            phone = normalize_phone(form.cleaned_data["phone"])
-            if not User.objects.filter(phone=phone).exclude(pk=inspector_id).exists():
+            phone = normalize_phone(submitted_form.cleaned_data.get("phone"))
+            if not phone or not User.objects.filter(phone=phone).exclude(pk=inspector_id).exists():
                 raise
-            form.add_error("phone", "این شماره قبلاً ثبت شده است.")
+            submitted_form.add_error("phone", "این شماره قبلاً ثبت شده است.")
         else:
-            messages.success(request, "پروندهٔ متصدی ذخیره شد.")
+            message = "شمارهٔ ورود متصدی ذخیره شد." if changing_phone else "پروندهٔ متصدی ذخیره شد."
+            messages.success(request, message)
             return redirect("admin:alamut_inspector_dossiers")
 
     return TemplateResponse(request, "admin/alamut_inspector_dossiers.html", {
         **site.each_context(request),
         "title": "ویرایش پروندهٔ متصدی" if inspector else "افزودن متصدی",
         "form": form,
+        "phone_form": phone_form,
         "inspector": inspector,
     })

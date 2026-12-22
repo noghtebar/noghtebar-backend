@@ -132,6 +132,38 @@ class InspectorDossierTests(TestCase):
         person.refresh_from_db()
         self.assertTrue(person.is_active)
 
+    def test_saving_note_from_stale_form_preserves_new_login_phone(self):
+        self.assertRedirects(self.client.post(self.add_url, self.data), self.index_url)
+        person = User.objects.get(phone="09123456789", role=User.Role.INSPECTOR)
+        change_url = reverse("admin:alamut_inspector_change", args=[person.pk])
+        other_operator = User.objects.create_user(
+            username="dispatcher", phone="09120001705", role=User.Role.OPERATOR, is_staff=True
+        )
+        note_editor = Client()
+        note_editor.force_login(other_operator)
+        stale_page = note_editor.get(change_url)
+        self.assertEqual(stale_page.status_code, 200)
+        old_phone = stale_page.context["inspector"].phone
+        details = {**self.data, "phone": old_phone}
+
+        new_phone = "09120001706"
+        self.assertRedirects(
+            self.client.post(change_url, {**details, "phone": new_phone, "change_phone": "1"}),
+            self.index_url,
+        )
+        person.refresh_from_db()
+        self.assertEqual(person.phone, new_phone)
+        revision = person.session_revision
+
+        self.assertRedirects(
+            note_editor.post(change_url, {**details, "notes": "یادداشت جدید"}),
+            self.index_url,
+        )
+        person.refresh_from_db()
+        self.assertEqual(person.phone, new_phone)
+        self.assertEqual(person.session_revision, revision)
+        self.assertEqual(person.inspector_account.notes, "یادداشت جدید")
+
     @override_settings(DEBUG=False, LOCAL_LOGIN_CODES=False, DEMO_ENABLED=False)
     def test_edit_legacy_inspector_revokes_login_when_disabled(self):
         person = User.objects.create_user(

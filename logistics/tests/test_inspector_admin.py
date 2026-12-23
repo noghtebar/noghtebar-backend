@@ -109,7 +109,7 @@ class InspectorDossierTests(TestCase):
         self.assertEqual(stale_page.status_code, 200)
         self.assertTrue(stale_page.context["inspector"].is_active)
 
-        details = {**self.data, "phone": person.phone}
+        details = {**self.data, "phone": person.phone, "version": stale_page.context["form"]["version"].value()}
         self.assertRedirects(
             self.client.post(change_url, {**details, "account_status": "deactivate"}),
             self.index_url,
@@ -132,6 +132,25 @@ class InspectorDossierTests(TestCase):
         person.refresh_from_db()
         self.assertTrue(person.is_active)
 
+    def test_stale_note_after_surname_edit_requires_reload(self):
+        self.assertRedirects(self.client.post(self.add_url, self.data), self.index_url)
+        person = User.objects.get(phone="09123456789")
+        url = reverse("admin:alamut_inspector_change", args=[person.pk])
+
+        def open_form():
+            form = self.client.get(url).context["form"]
+            return {field.name: field.value() for field in form}
+
+        first, second = open_form(), open_form()
+        self.assertRedirects(self.client.post(url, {**first, "last_name": "رضایی"}), self.index_url)
+        response = self.client.post(url, {**second, "notes": "یادداشت جدید"})
+        self.assertContains(response, "صفحه را دوباره بارگذاری کنید")
+        person.refresh_from_db()
+        self.assertEqual(person.last_name, "رضایی")
+        self.assertEqual(person.inspector_account.notes, self.data["notes"])
+        self.assertRedirects(self.client.post(url, {**open_form(), "notes": "یادداشت جدید"}), self.index_url)
+        self.assertEqual(InspectorAccount.objects.get(user=person).notes, "یادداشت جدید")
+
     def test_saving_note_from_stale_form_preserves_new_login_phone(self):
         self.assertRedirects(self.client.post(self.add_url, self.data), self.index_url)
         person = User.objects.get(phone="09123456789", role=User.Role.INSPECTOR)
@@ -144,7 +163,7 @@ class InspectorDossierTests(TestCase):
         stale_page = note_editor.get(change_url)
         self.assertEqual(stale_page.status_code, 200)
         old_phone = stale_page.context["inspector"].phone
-        details = {**self.data, "phone": old_phone}
+        details = {**self.data, "phone": old_phone, "version": stale_page.context["form"]["version"].value()}
 
         new_phone = "09120001706"
         self.assertRedirects(
@@ -173,7 +192,7 @@ class InspectorDossierTests(TestCase):
         self.assertEqual(self.client.get(change_url).status_code, 200)
         self.assertFalse(InspectorAccount.objects.filter(user=person).exists())
         self.assertRedirects(
-            self.client.post(change_url, {**self.data, "phone": person.phone}),
+            self.client.post(change_url, {**self.data, "version": self.client.get(change_url).context["form"]["version"].value()}),
             self.index_url,
         )
         panel = Client()

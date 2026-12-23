@@ -1,11 +1,14 @@
+import json
+
 from django import forms
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
+from django.utils.crypto import salted_hmac
 from django.views.decorators.http import require_http_methods, require_safe
 from rest_framework.exceptions import ValidationError
 
@@ -42,6 +45,18 @@ class InspectorDossierCreateForm(InspectorDossierForm, InspectorPhoneForm):
     field_order = ("first_name", "last_name", "phone", "notes")
 
 
+RELOAD_DOSSIER = "پرونده تغییر کرده است. صفحه را دوباره بارگذاری کنید و تغییرات خود را ثبت کنید."
+
+
+class InspectorDossierEditForm(InspectorDossierForm):
+    version = forms.CharField(widget=forms.HiddenInput, error_messages={"required": RELOAD_DOSSIER})
+
+    def clean_version(self):
+        if self.cleaned_data["version"] != self.initial["version"]:
+            raise forms.ValidationError(RELOAD_DOSSIER)
+        return self.cleaned_data["version"]
+
+
 @require_safe
 def inspector_dossiers(request, site):
     if not can_manage_inspector_dossiers(request.user):
@@ -67,6 +82,7 @@ def inspector_dossiers(request, site):
 
 
 @require_http_methods(["GET", "HEAD", "POST"])
+@transaction.atomic
 def inspector_dossier(request, site, inspector_id=None):
     if not can_manage_inspector_dossiers(request.user):
         raise PermissionDenied
@@ -78,8 +94,10 @@ def inspector_dossier(request, site, inspector_id=None):
     if inspector_id is None:
         form = InspectorDossierCreateForm(data)
     else:
+        # Serialize the version check with the write, using the same parent lock as update_inspector.
+        people = User.objects.select_for_update() if data is not None else User.objects.select_related("inspector_account")
         inspector = get_object_or_404(
-            User.objects.select_related("inspector_account"),
+            people,
             pk=inspector_id,
             role=User.Role.INSPECTOR,
             is_staff=False,
@@ -96,11 +114,15 @@ def inspector_dossier(request, site, inspector_id=None):
             data if changing_phone else None, initial={"phone": inspector.phone}
         )
         account = getattr(inspector, "inspector_account", None)
-        form = InspectorDossierForm(None if changing_phone else data, initial={
+        initial = {
             "first_name": inspector.first_name,
             "last_name": inspector.last_name,
             "notes": account.notes if account else "",
-        })
+        }
+        initial["version"] = salted_hmac(
+            "inspector-dossier", json.dumps([inspector.pk, initial], sort_keys=True)
+        ).hexdigest()
+        form = InspectorDossierEditForm(None if changing_phone else data, initial=initial)
 
     submitted_form = phone_form if changing_phone else form
     if submitted_form.is_valid():

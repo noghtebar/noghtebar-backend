@@ -34,6 +34,9 @@
     {% endif %}
     <form method="post">
         {% csrf_token %}
+        {% if inspector and form.version.errors %}
+        <p><a href="{% url 'admin:alamut_inspector_change' inspector.pk %}">بارگذاری آخرین نسخهٔ پرونده</a></p>
+        {% endif %}
         {{ form.as_p }}
         <div class="submit-row">
             <a href="{% url 'admin:alamut_inspector_dossiers' %}">انصراف</a>

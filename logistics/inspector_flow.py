@@ -1,6 +1,7 @@
 """Field inspector missions, checklist photos, and operator decisions."""
 
 from decimal import Decimal, InvalidOperation
+from uuid import uuid4
 
 from django.db import transaction
 from django.forms.models import model_to_dict
@@ -8,8 +9,9 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from .driver_flow import expire_phone_codes
+from .input_validation import MOBILE_ERROR, mobile_ok, normalize_phone
 from .realtime import notify_one
-from .input_validation import MOBILE_ERROR, mobile_ok, normalize_digits
 from .models import AuditLog, Inspection, InspectionPhoto, InspectorAccount, Shipment, User
 from .services import audit, event
 
@@ -414,23 +416,23 @@ def inspector_name_parts(payload):
 
 @transaction.atomic
 def create_inspector(user, payload):
-    if user.role != "operator":
+    if user.role != "operator" and not user.is_superuser:
         raise PermissionDenied()
-    phone = normalize_digits(payload.get("phone"))
+    phone = normalize_phone(payload.get("phone"))
     if not mobile_ok(phone):
         raise ValidationError(MOBILE_ERROR)
     if User.objects.filter(phone=phone).exists():
         raise ValidationError("این شماره قبلاً ثبت شده است.")
     first, last = inspector_name_parts(payload)
-    username = "inspector" + phone
     created = User(
-        username=username,
+        username="inspector" + uuid4().hex,
         phone=phone,
         first_name=first,
         last_name=last,
         role="inspector",
         verified=True,
         is_active=True,
+        capabilities=[],
     )
     created.set_unusable_password()
     created.save()
@@ -447,9 +449,14 @@ def unassign_open_inspections(inspector):
 
 @transaction.atomic
 def update_inspector(user, inspector_id, payload):
-    if user.role != "operator":
+    if user.role != "operator" and not user.is_superuser:
         raise PermissionDenied()
-    inspector = get_object_or_404(User.objects.select_for_update(), pk=inspector_id, role=User.Role.INSPECTOR)
+    inspector = get_object_or_404(
+        User.objects.select_for_update(), pk=inspector_id, role=User.Role.INSPECTOR,
+        is_staff=False, is_superuser=False,
+    )
+    previous_phone = inspector.phone
+    was_active = inspector.is_active
     account, _ = InspectorAccount.objects.get_or_create(user=inspector)
     if {"first_name", "last_name"} & payload.keys():
         first, last = inspector_name_parts({
@@ -463,7 +470,7 @@ def update_inspector(user, inspector_id, payload):
         inspector.first_name = first
         inspector.last_name = last
     if "phone" in payload:
-        phone = normalize_digits(payload["phone"])
+        phone = normalize_phone(payload["phone"])
         if not mobile_ok(phone):
             raise ValidationError(MOBILE_ERROR)
         if User.objects.exclude(pk=inspector.pk).filter(phone=phone).exists():
@@ -477,6 +484,9 @@ def update_inspector(user, inspector_id, payload):
         inspector.is_active = active
         if not active:
             unassigned = unassign_open_inspections(inspector)
+    if previous_phone != inspector.phone or was_active != inspector.is_active:
+        inspector.session_revision += 1
+        expire_phone_codes((previous_phone, inspector.phone))
     inspector.save()
     account.save()
     audit(user, "inspector.update", inspector, {"unassigned": unassigned})

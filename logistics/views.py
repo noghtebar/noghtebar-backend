@@ -1905,6 +1905,8 @@ def inspectors(request):
 @extend_schema(request=OpenApiTypes.OBJECT, responses=OpenApiTypes.OBJECT)
 @api_view(["PATCH"])
 def inspector_detail(request, pk):
+    if request.user.role != User.Role.OPERATOR:
+        raise PermissionDenied()
     account, unassigned = update_inspector(request.user, pk, request.data)
     payload = inspector_public(account)
     payload["unassigned"] = unassigned

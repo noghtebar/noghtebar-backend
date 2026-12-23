@@ -1,4 +1,5 @@
 import json
+from functools import partial
 from urllib.parse import urlencode
 
 from django import forms
@@ -44,6 +45,7 @@ from .models import (
     User,
 )
 from .inspector_flow import can_assign_inspector, can_review_inspection, inspection_review_rows
+from .inspector_admin import can_manage_inspector_dossiers, inspector_dossier, inspector_dossiers
 from .realtime import notify_one
 from .services import TRANSITIONS, audit
 
@@ -237,21 +239,47 @@ class AlamutAdminSite(admin.AdminSite):
     def get_app_list(self, request, app_label=None):
         apps = super().get_app_list(request, app_label)
         for app in apps:
-            for entry in app["models"]:
+            entries = app["models"]
+            for entry in entries:
                 if entry["object_name"] == "OwnerIdentity":
                     entry["name"] = "مدارک صاحب بار"
+            if app["app_label"] == "logistics" and can_manage_inspector_dossiers(request.user):
+                position = next(
+                    (i + 1 for i, entry in enumerate(entries) if entry["object_name"] == "DriverProfile"),
+                    len(entries),
+                )
+                entries.insert(position, {
+                    "name": "پرونده‌های متصدی",
+                    "object_name": "InspectorDossiers",
+                    "admin_url": reverse("admin:alamut_inspector_dossiers", current_app=self.name),
+                    "add_url": reverse("admin:alamut_inspector_add", current_app=self.name),
+                    "view_only": False,
+                })
         return apps
 
     def each_context(self, request):
         phone = settings.SUPPORT_PHONE
         return {
             **super().each_context(request),
+            "can_manage_inspector_dossiers": can_manage_inspector_dossiers(request.user),
             "support_phone": phone,
             "support_phone_display": phone.translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")),
         }
 
     def get_urls(self):
         return [
+            path(
+                "inspectors/", self.admin_view(partial(inspector_dossiers, site=self)),
+                name="alamut_inspector_dossiers",
+            ),
+            path(
+                "inspectors/add/", self.admin_view(partial(inspector_dossier, site=self)),
+                name="alamut_inspector_add",
+            ),
+            path(
+                "inspectors/<int:inspector_id>/", self.admin_view(partial(inspector_dossier, site=self)),
+                name="alamut_inspector_change",
+            ),
             path(
                 "send-notification/", self.admin_view(self.send_notification),
                 name="alamut_send_notification",

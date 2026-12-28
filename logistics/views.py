@@ -66,6 +66,7 @@ from .driver_flow import (
     verify_waybill,
 )
 from .services import (
+    ACTIVE_TRIP,
     DOSSIER_LOCKED_MESSAGE,
     GPS_STATUSES,
     add_note,
@@ -372,9 +373,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
             if tab == "offered":
                 qs = qs.filter(status="approved")
             elif tab == "active":
-                qs = qs.filter(driver=self.request.user).exclude(
-                    status__in=["pending", "approved", "delivered", "completed", "cancelled"]
-                )
+                qs = qs.filter(driver=user, status__in=ACTIVE_TRIP)
             elif tab == "history":
                 qs = qs.filter(
                     driver=self.request.user,
@@ -391,7 +390,12 @@ class ShipmentViewSet(viewsets.ModelViewSet):
             raise ValidationError({"detail": blocked, "code": "owner_documents_required"})
         shipment = serializer.save(owner=self.request.user)
         attach_shipment_draft_photos(self.request, shipment)
-        event(shipment, self.request.user, "درخواست حمل ثبت شد و در انتظار بررسی است.")
+        event(
+            shipment,
+            self.request.user,
+            "درخواست حمل ثبت شد و در انتظار بررسی است.",
+            notify_participants=self.request.user.role != "owner",
+        )
 
     @transaction.atomic
     def partial_update(self, request, *args, **kwargs):
@@ -478,7 +482,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
             f"صاحب بار: {shipment.owner.get_full_name()}",
             f"راننده: {shipment.driver.get_full_name() if shipment.driver_id else '—'}",
             f"متصدی: {shipment.inspector.get_full_name() if shipment.inspector_id else '—'}",
-            f"کرایه: {shipment.price}",
+            f"کرایه: {shipment.price if shipment.price is not None else 'تعیین نشده'}",
             f"جریمه: {shipment.penalty_amount}",
             f"بارنامه تأیید شده: {'بله' if shipment.waybill_verified_at else 'خیر'}",
         ]
@@ -1652,10 +1656,15 @@ def dashboard(request):
         or 0
     )
     outstanding = (invoices.aggregate(n=Sum("amount"))["n"] or 0) - received
+    driver_stats = driver_summary(request.user)
+    active_count = (
+        driver_stats["active"] if driver_stats is not None
+        else qs.exclude(status__in=["completed", "cancelled"]).count()
+    )
     return Response(
         {
             "total": qs.count(),
-            "active": qs.exclude(status__in=["completed", "cancelled"]).count(),
+            "active": active_count,
             "delivered": qs.filter(status__in=["delivered", "completed"]).count(),
             "pending": qs.filter(status="pending").count(),
             "revenue": received
@@ -1684,9 +1693,7 @@ def dashboard(request):
                 status="open",
             ).count(),
             "support_phone": settings.SUPPORT_PHONE,
-            "driver": driver_summary(request.user)
-            if request.user.role == "driver"
-            else None,
+            "driver": driver_stats,
         }
     )
 

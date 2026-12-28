@@ -130,6 +130,8 @@ def accept_shipment(user, shipment_id):
     shipment = _lock_market(shipment_id)
     if shipment.status != "approved" or shipment.driver_id:
         raise ValidationError("این بار دیگر قابل قبول نیست.")
+    if shipment.price is None:
+        raise ValidationError("کرایه هنوز تعیین نشده است. می‌توانید پیشنهاد کرایه ثبت کنید.")
     if shipment.offer_expires_at and shipment.offer_expires_at <= timezone.now():
         raise ValidationError("مهلت قبول این پیشنهاد تمام شده است.")
     if DriverPass.objects.filter(shipment=shipment, driver=driver).exists():
@@ -312,8 +314,6 @@ def complete_delivery(user, shipment_id, code="", reason=""):
     shipment = _driver_shipment(user, shipment_id)
     if shipment.status != "near_destination":
         raise ValidationError("تحویل فقط پس از رسیدن به مقصد ثبت می‌شود.")
-    if shipment.delivery_photos.count() < 3:
-        raise ValidationError("حداقل ۳ عکس از پلمب و بار الزامی است.")
     proof = DeliveryProof.objects.filter(shipment=shipment).first()
     reason = (reason or "").strip()
     if code:
@@ -733,7 +733,7 @@ def driver_summary(user):
             )
     return {
         "offered": available_market_shipments(user).count(),
-        "active": trips.filter(status__in=ACTIVE_TRIP).exclude(status="delivered").count(),
+        "active": trips.filter(status__in=ACTIVE_TRIP).count(),
         "completed": trips.filter(status__in=["delivered", "completed"]).count(),
         "history": trips.filter(status__in=["delivered", "completed", "cancelled"]).count(),
         "rating": round(sum(scores) / len(scores), 1) if scores else None,

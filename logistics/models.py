@@ -243,7 +243,7 @@ class Shipment(models.Model):
     tractor_type = models.CharField(max_length=40, blank=True, default="", db_default="", verbose_name="نوع کشنده")
     trailer_variants = models.JSONField(default=list, db_default=models.Func(function="JSON_ARRAY", output_field=models.JSONField()), blank=True, verbose_name="انواع گاری")
     price = models.PositiveBigIntegerField(
-        validators=[MinValueValidator(1000)], verbose_name="کرایه (تومان)"
+        null=True, blank=True, validators=[MinValueValidator(1000)], verbose_name="کرایه (تومان)"
     )
     pickup_date = models.DateField(verbose_name="تاریخ بارگیری")
     notes = models.TextField(blank=True, max_length=2000, verbose_name="توضیحات")
@@ -415,7 +415,8 @@ class Shipment(models.Model):
                 condition=models.Q(weight__gt=0), name="shipment_positive_weight"
             ),
             models.CheckConstraint(
-                condition=models.Q(price__gte=1000), name="shipment_min_price"
+                condition=models.Q(price__isnull=True) | models.Q(price__gte=1000),
+                name="shipment_min_price",
             ),
         ]
 

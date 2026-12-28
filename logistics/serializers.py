@@ -535,12 +535,12 @@ class ShipmentSerializer(LocalizedInputSerializer):
             if pickup_day is not None and pickup_day < now.date():
                 raise serializers.ValidationError({"pickup_date": "تاریخ بارگیری گذشته است."})
             if pickup_day == now.date() and any(
-                part and int(part.split("-", 1)[0]) <= now.hour
+                int(part.split("-", 1)[1]) <= now.hour
                 for part in (value("pickup_window") or "").split(",")
                 if part in {"08-12", "12-16", "16-20", "20-24"}
             ):
                 raise serializers.ValidationError({
-                    "pickup_window": "زمان شروع یکی از بازه‌های بارگیری گذشته است."
+                    "pickup_window": "یکی از بازه‌های بارگیری پایان یافته است."
                 })
 
         tractor = value("tractor_type")
@@ -642,6 +642,7 @@ class ShipmentSerializer(LocalizedInputSerializer):
         extra_kwargs = {
             "recipient_name": {"required": False},
             "recipient_phone": {"required": False},
+            "price": {"required": False, "allow_null": False},
         }
         read_only_fields = [
             "id",

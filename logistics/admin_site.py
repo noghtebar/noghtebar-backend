@@ -58,7 +58,7 @@ OPERATION_MODELS = {
     "ticket": (Ticket, None),
 }
 OPERATION_ACTIONS = {
-    "shipment": {"transition", "assign", "assign_inspector", "replace", "inspection_decision", "waybill_issue", "waybill_photo"},
+    "shipment": {"transition", "assign", "assign_inspector", "replace", "inspection_decision", "waybill_issue", "waybill_photo", "operator_price"},
     "incident": {"resolve"},
     "invoice": {"payment"},
     "lead": {"activity"},
@@ -258,12 +258,9 @@ class AlamutAdminSite(admin.AdminSite):
         return apps
 
     def each_context(self, request):
-        phone = settings.SUPPORT_PHONE
         return {
             **super().each_context(request),
             "can_manage_inspector_dossiers": can_manage_inspector_dossiers(request.user),
-            "support_phone": phone,
-            "support_phone_display": phone.translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")),
         }
 
     def get_urls(self):
@@ -420,6 +417,8 @@ class AlamutAdminSite(admin.AdminSite):
                     request.POST.get("record")
                 )
                 action = request.POST.get("action")
+                if action == "operator_price" and "dispatch" not in caps:
+                    raise PermissionDenied
                 payload = {
                     key: value
                     for key, value in request.POST.items()
@@ -429,6 +428,7 @@ class AlamutAdminSite(admin.AdminSite):
                     "transition": f"/api/shipments/{identifier}/transition/",
                     "assign": f"/api/shipments/{identifier}/assign/",
                     "assign_inspector": f"/api/shipments/{identifier}/assign-inspector/",
+                    "operator_price": f"/api/shipments/{identifier}/operator-price/",
                     "replace": f"/api/shipments/{identifier}/replace/",
                     "payment": f"/api/invoices/{identifier}/payments/",
                     "reply": f"/api/tickets/{identifier}/reply/",
@@ -526,7 +526,7 @@ class AlamutAdminSite(admin.AdminSite):
         shipments = []
         if "dispatch" in caps and section in (None, "shipment"):
             shipments = list(operations_for(
-                Shipment.objects.select_related("driver", "inspector")
+                Shipment.objects.select_related("owner", "driver", "inspector")
                 .prefetch_related(
                     Prefetch(
                         "offers",

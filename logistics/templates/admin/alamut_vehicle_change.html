@@ -1,0 +1,10 @@
+{% extends "admin/change_form.html" %}
+{% load static %}
+{% block extrahead %}
+    {{ block.super }}
+    <script defer src="{% static 'alamut/admin/vehicle-editor.js' %}"></script>
+{% endblock %}
+{% block after_field_sets %}
+    {{ block.super }}
+    {{ vehicle_editor|json_script:"alamut-vehicle-editor" }}
+{% endblock %}

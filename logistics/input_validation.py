@@ -1,4 +1,5 @@
 import re
+from unicodedata import category
 
 
 DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
@@ -11,6 +12,15 @@ MOBILE_ERROR = "شماره موبایل معتبر وارد کنید."
 NATIONAL_ID_ERROR = "کد ملی معتبر وارد کنید."
 POSTAL_CODE_ERROR = "کد پستی معتبر وارد کنید."
 LICENSE_NUMBER_ERROR = "شماره گواهینامه باید ۱۰ رقم باشد."
+PERSONAL_NAME_ERROR = "نام باید فقط شامل حروف و جداکننده‌های نام باشد."
+
+
+def personal_name_ok(value):
+    categories = [category(char) for char in value]
+    return any(kind.startswith("L") for kind in categories) and all(
+        kind[0] in "LM" or char in " \u200c\u200d'’-"
+        for char, kind in zip(value, categories)
+    )
 
 
 def normalize_digits(value):

@@ -118,6 +118,35 @@ body:not(.login, .popup) .main > .content > #content {
 #content form label { font-size: .875rem; line-height: 1.6; }
 :where(a, button, input, select, textarea):focus-visible { outline: 2px solid var(--alamut-focus); outline-offset: 2px; }
 
+.model-vehicle.change-form #vehicle_form fieldset.module {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    margin-block-end: 18px;
+}
+.model-vehicle.change-form #vehicle_form :is(.fieldset-heading, .field-standard_vehicle_limits) {
+    grid-column: 1 / -1;
+}
+.model-vehicle.change-form #vehicle_form :is(fieldset, .form-row)[hidden] {
+    display: none;
+}
+.model-vehicle.change-form #vehicle_form .form-row > div > .flex-container:not(.checkbox-row) {
+    display: grid;
+    gap: 7px;
+}
+.model-vehicle.change-form #vehicle_form .form-row label {
+    width: auto;
+    padding: 0;
+}
+.model-vehicle.change-form #vehicle_form .form-row :is(input:not([type="checkbox"]), select) {
+    box-sizing: border-box;
+    min-height: 42px;
+    width: 100%;
+}
+.model-vehicle.change-form #vehicle_form .form-row .help {
+    margin-inline: 0;
+    padding-inline: 0;
+}
+
 .alamut-shortcuts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr)); gap: 12px; margin-bottom: 24px; }
 .alamut-shortcuts a { display: grid; align-content: start; gap: 6px; padding: 16px; }
 .alamut-shortcuts a:hover { border-color: var(--link-fg); }
@@ -125,9 +154,9 @@ body:not(.login, .popup) .main > .content > #content {
 .alamut-review { font-size: .95rem; line-height: 1.75; }
 .alamut-review-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px; margin-bottom: 16px; color: var(--body-quiet-color); }
 .alamut-status { display: inline-block; border: 1px solid currentColor; border-radius: 20px; padding: 1px 9px; font-size: .8rem; line-height: 1.8; font-weight: 700; }
-.alamut-status[data-status="approved"] { color: var(--alamut-okay); }
-.alamut-status[data-status="pending"], .alamut-status[data-status="submitted"] { color: var(--alamut-wait); }
-.alamut-status[data-status="rejected"] { color: var(--alamut-no); }
+.alamut-status:is([data-status="approved"], [data-status="delivered"], [data-status="completed"]) { color: var(--alamut-okay); }
+.alamut-status:is([data-status="pending"], [data-status="submitted"], [data-status="on_hold"]) { color: var(--alamut-wait); }
+.alamut-status:is([data-status="rejected"], [data-status="cancelled"]) { color: var(--alamut-no); }
 .alamut-review-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .alamut-review .alamut-card { padding: clamp(14px, 2.4vw, 24px); margin-bottom: 14px; min-width: 0; }
 .alamut-review h2 { font-size: 1.125rem; margin: 0 0 12px; color: var(--body-loud-color); }
@@ -195,6 +224,11 @@ body:not(.login, .popup) .main > .content > #content {
     accent-color: var(--button-bg);
 }
 
+select option[hidden],
+select:required:not([multiple]):not([size]) > option[value=""]:first-child {
+    display: none;
+}
+
 @supports (appearance: base-select) and selector(::picker(select)) {
     select:not([multiple]):not([size]),
     select:not([multiple]):not([size])::picker(select) {
@@ -220,81 +254,6 @@ body:not(.login, .popup) .main > .content > #content {
     select:open option:is(:checked, :hover, :focus-visible) {
         background: var(--selected-bg);
     }
-}
-
-#support-contact-trigger {
-    position: fixed;
-    z-index: 36;
-    left: max(16px, calc(12px + env(safe-area-inset-left)));
-    bottom: calc(16px + env(safe-area-inset-bottom));
-    display: grid;
-    place-items: center;
-    width: 56px;
-    height: 56px;
-    padding: 0;
-    border: 1px solid #ffffff70;
-    border-radius: 50%;
-    background: #188343;
-    color: #fff;
-    box-shadow: 0 8px 24px #123c2938;
-    font: 28px/1 Arial, sans-serif;
-    cursor: pointer;
-}
-#support-contact-trigger:hover {
-    background: #116d38;
-}
-body:has(#support-contact-dialog[open]) {
-    overflow: hidden;
-}
-#support-contact-dialog {
-    position: fixed;
-    inset: 0;
-    box-sizing: border-box;
-    margin: auto;
-    width: calc(100% - 32px);
-    max-width: 390px;
-    padding: clamp(18px, 4vw, 28px);
-    border: 1px solid var(--border-color);
-    border-radius: 18px;
-    background: var(--body-bg);
-    color: var(--body-fg);
-}
-#support-contact-dialog::backdrop {
-    background: #112b2d9c;
-    backdrop-filter: blur(8px);
-}
-#support-contact-dialog header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 18px;
-    padding-bottom: 10px;
-    border-bottom: 1px solid var(--hairline-color);
-}
-#support-contact-dialog h2 {
-    margin: 0;
-    font-size: 19px;
-}
-#support-contact-dialog button {
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font-size: 24px;
-    cursor: pointer;
-}
-#support-contact-dialog > div {
-    text-align: center;
-}
-#support-contact-dialog a {
-    display: inline-block;
-    padding: 6px clamp(12px, 4vw, 20px);
-    border-radius: 999px;
-    background: #e7f5eb;
-    color: #146836;
-    font-size: clamp(22px, 7vw, 32px);
-    font-weight: 800;
-    white-space: nowrap;
 }
 
 .alamut-edit-row { grid-column: 1 / -1; min-inline-size: 0; }

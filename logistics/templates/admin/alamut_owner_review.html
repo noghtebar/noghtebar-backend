@@ -20,7 +20,7 @@
         <h2>مشخصات صاحب بار</h2>
         {% include "admin/alamut_case_profile_photo.html" %}
         <dl class="alamut-details">
-            <div class="alamut-edit-row"><dt class="visually-hidden">نام و نام خانوادگی</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=user_first_name#id_user_first_name" aria-label="اصلاح نام و نام خانوادگی"><span><small>نام و نام خانوادگی</small><br>{{ owner.get_full_name|default:"—" }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
+            <div class="alamut-edit-row"><dt class="visually-hidden">نام و نام خانوادگی</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=user_full_name#id_user_full_name" aria-label="اصلاح نام و نام خانوادگی"><span><small>نام و نام خانوادگی</small><br>{{ owner.get_full_name|default:"—" }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
             <dt>همراه</dt><dd><bdi>{{ owner.phone }}</bdi></dd>
             {% if owner.email %}<div class="alamut-edit-row"><dt class="visually-hidden">ایمیل</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=user_email#id_user_email" aria-label="اصلاح ایمیل"><span><small>ایمیل</small><br><bdi>{{ owner.email }}</bdi></span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>{% endif %}
             <div class="alamut-edit-row"><dt class="visually-hidden">کد ملی</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=user_national_id#id_user_national_id" aria-label="اصلاح کد ملی"><span><small>کد ملی</small><br><bdi>{{ owner.national_id|default:"—" }}</bdi></span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
@@ -44,7 +44,7 @@
                     {% if can_review %}
                     <label>نتیجهٔ بررسی {{ item.label }}
                         <select name="status_{{ item.file.slot }}" form="owner-review" required>
-                            <option value="">انتخاب کنید</option>
+                            <option value="" hidden disabled{% if item.file.review_status != "approved" %} selected{% endif %}>انتخاب کنید</option>
                             <option value="approved" {% if item.file.review_status == "approved" %}selected{% endif %}>تأیید تصویر</option>
                             <option value="rejected">رد تصویر</option>
                         </select>
@@ -69,7 +69,7 @@
         <div class="alamut-decision">
             <label>نتیجهٔ بررسی
                 <select name="status" required>
-                    <option value="">انتخاب کنید</option>
+                    <option value="" hidden disabled selected>انتخاب کنید</option>
                     <option value="approved">تأیید مدارک</option>
                     <option value="rejected">برگشت برای اصلاح</option>
                 </select>

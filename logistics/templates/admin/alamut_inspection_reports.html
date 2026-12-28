@@ -56,7 +56,7 @@
       <button type="submit" name="review_mode" value="items" formnovalidate>ذخیرهٔ تصمیم‌های موردی</button>
       <label>تصمیم نهایی
         <select name="decision" required>
-          <option value="">انتخاب تصمیم</option>
+          <option value="" hidden disabled{% if report.form_input.decision != "approved" and report.form_input.decision != "corrected" and report.form_input.decision != "stopped" %} selected{% endif %}>انتخاب تصمیم</option>
           <option value="approved" {% if report.form_input.decision == "approved" %}selected{% endif %}>تأیید گزارش</option>
           <option value="corrected" {% if report.form_input.decision == "corrected" %}selected{% endif %}>تأیید با اصلاح</option>
           <option value="stopped" {% if report.form_input.decision == "stopped" %}selected{% endif %}>رد گزارش و توقف بار</option>

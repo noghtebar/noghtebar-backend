@@ -10,7 +10,7 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from .driver_flow import expire_phone_codes
-from .input_validation import MOBILE_ERROR, mobile_ok, normalize_phone
+from .input_validation import MOBILE_ERROR, PERSONAL_NAME_ERROR, mobile_ok, normalize_phone, personal_name_ok
 from .realtime import notify_one
 from .models import AuditLog, Inspection, InspectionPhoto, InspectorAccount, Shipment, User
 from .services import audit, event
@@ -402,15 +402,24 @@ def _split_name(full_name):
     parts = [part for part in str(full_name or "").split() if part]
     if not parts:
         raise ValidationError("نام متصدی را بنویسید.")
+    if not personal_name_ok(" ".join(parts)):
+        raise ValidationError(PERSONAL_NAME_ERROR)
     return parts[0][:150], " ".join(parts[1:])[:150] or "متصدی"
 
 
-def inspector_name_parts(payload):
+def inspector_name_parts(payload, inspector=None):
     if not any(field in payload for field in ("first_name", "last_name")):
         return _split_name(payload.get("full_name"))
     parts = tuple(" ".join(str(payload.get(field) or "").split()) for field in ("first_name", "last_name"))
     if any(not value or len(value) > 150 for value in parts):
         raise ValidationError("نام و نام خانوادگی متصدی را کامل وارد کنید.")
+    invalid = {
+        field: PERSONAL_NAME_ERROR
+        for field, value in zip(("first_name", "last_name"), parts)
+        if value != getattr(inspector, field, None) and not personal_name_ok(value)
+    }
+    if invalid:
+        raise ValidationError(invalid)
     return parts
 
 
@@ -462,7 +471,7 @@ def update_inspector(user, inspector_id, payload):
         first, last = inspector_name_parts({
             "first_name": payload.get("first_name", inspector.first_name),
             "last_name": payload.get("last_name", inspector.last_name),
-        })
+        }, inspector)
         inspector.first_name = first
         inspector.last_name = last
     elif "full_name" in payload:

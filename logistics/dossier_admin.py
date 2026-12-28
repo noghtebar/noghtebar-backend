@@ -8,15 +8,17 @@ from .draft_photos import draft_photo_records
 from .admin_vehicle import localize_vehicle_fields
 
 from .models import DriverCredential, DriverProfile, OwnerIdentity, OwnerKycFile, Ticket, User, Vehicle
+from .name_forms import FullNameField, combine_posted_name, name_parts
 from .operations import (
     IDENTITY_PAIRS, ProfileSerializer, required_credentials, validate_driver_dossier_details,
     validate_driver_national_id_claim, validate_identity_image,
 )
 from .serializers import UserSerializer, VehicleSerializer
 from .services import audit, owner_identity_fields_complete
+from .vehicle_matching import capacity_tenths
 
 
-USER_FIELDS = ("first_name", "last_name", "email", "postal_code", "company")
+USER_FIELDS = ("email", "postal_code", "company")
 DRIVER_FIELDS = (
     "national_id", "birth_date", "license_number", "license_expiry",
     "insurance_expiry", "emergency_name", "emergency_phone", "address",
@@ -37,7 +39,7 @@ class DossierCorrectionForm(forms.Form):
     version = forms.CharField(widget=forms.HiddenInput)
     reopen = forms.BooleanField(label="ارسال پرونده برای بررسی دوباره", required=False)
 
-    def __init__(self, case, *args, **kwargs):
+    def __init__(self, case, data=None, *args, **kwargs):
         self.case = case
         self.driver = isinstance(case, DriverProfile)
         self.vehicle = getattr(case.user, "vehicle", None) if self.driver else None
@@ -47,11 +49,13 @@ class DossierCorrectionForm(forms.Form):
         if self.vehicle:
             groups.append(("vehicle", self.vehicle, VEHICLE_FIELDS))
         self.groups = groups
-        super().__init__(*args, **kwargs)
+        super().__init__(combine_posted_name(data, "user_", case.user), *args, **kwargs)
         self.fields["ticket"].queryset = case.user.tickets.filter(messages__isnull=False).distinct()
         self.initial["version"] = case.updated_at.isoformat()
         if case.status not in ("approved", "rejected"):
             del self.fields["reopen"]
+        self.fields["user_full_name"] = FullNameField(required=False)
+        self.initial["user_full_name"] = case.user.get_full_name()
         for prefix, instance, names in groups:
             for name, field in forms.fields_for_model(type(instance), fields=names).items():
                 key = f"{prefix}_{name}"
@@ -61,6 +65,8 @@ class DossierCorrectionForm(forms.Form):
                     field.widget = forms.DateInput(format="%Y-%m-%d", attrs={"class": "vDateField"})
         if self.vehicle:
             localize_vehicle_fields(self.fields, self.vehicle, "vehicle_")
+            self.fields["vehicle_capacity"].widget.attrs["step"] = "0.1"
+            self.initial["vehicle_capacity"] = capacity_tenths(self.vehicle.capacity)
         if self.driver:
             kinds = required_credentials(case) | set(case.user.credentials.values_list("kind", flat=True))
             if not case.license_number:
@@ -98,6 +104,8 @@ class DossierCorrectionForm(forms.Form):
             raise forms.ValidationError("مکاتبهٔ پشتیبانی باید متعلق به همین کاربر باشد.")
 
         payloads = {prefix: self.correction_values(prefix, names) for prefix, _, names in self.groups}
+        if "user_full_name" in self.changed_data:
+            payloads["user"].update(name_parts(self.cleaned_data["user_full_name"], user, required=False))
         uploads = {kind: self.cleaned_data[f"file_{kind}"] for kind in self.uploads if self.cleaned_data[f"file_{kind}"]}
         tokens = {kind: self.cleaned_data[f"upload_{kind}"] for kind in self.uploads if self.cleaned_data[f"upload_{kind}"]}
         draft_records = draft_photo_records(reviewer, "dossier").filter(pk__in=tokens.values()).in_bulk() if tokens else {}

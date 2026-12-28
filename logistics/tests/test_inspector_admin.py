@@ -28,8 +28,7 @@ class InspectorDossierTests(TestCase):
         self.index_url = reverse("admin:alamut_inspector_dossiers")
         self.add_url = reverse("admin:alamut_inspector_add")
         self.data = {
-            "first_name": "علی",
-            "last_name": "متصدی",
+            "full_name": "علی متصدی",
             "phone": "+۹۸۹۱۲۳۴۵۶۷۸۹",
             "notes": "پایانه",
         }
@@ -142,7 +141,7 @@ class InspectorDossierTests(TestCase):
             return {field.name: field.value() for field in form}
 
         first, second = open_form(), open_form()
-        self.assertRedirects(self.client.post(url, {**first, "last_name": "رضایی"}), self.index_url)
+        self.assertRedirects(self.client.post(url, {**first, "full_name": "علی رضایی"}), self.index_url)
         response = self.client.post(url, {**second, "notes": "یادداشت جدید"})
         self.assertContains(response, "صفحه را دوباره بارگذاری کنید")
         person.refresh_from_db()

@@ -1,7 +1,8 @@
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db.models import DateTimeField, F
+from django.db.models import DateTimeField, F, Value
+from django.db.models.functions import Coalesce, Concat, NullIf, Trim
 from django.http import FileResponse, Http404
 from django.shortcuts import redirect
 from django.template.response import TemplateResponse
@@ -9,11 +10,15 @@ from django.urls import path, reverse
 from django.views.decorators.http import require_safe
 from django.utils import timezone
 from django.utils.html import format_html
-from .admin_localization import LocalizedAdminColumns, admin_time, vehicle_specs
-from .admin_vehicle import localize_vehicle_fields
+from .admin_localization import (
+    LocalizedAdminColumns, SPEC_FIELDS, admin_time, quantity_label, shipment_status_label,
+    vehicle_capacity_label, vehicle_specs,
+)
+from .admin_vehicle import EDITABLE_SPECS, VehicleAdminForm, localize_vehicle_fields
 from .admin_site import OPERATION_MODELS, call_api, operation_url, review_payload
 from .dossier_admin import DossierCorrectionForm
-from .vehicle_matching import vehicle_standard
+from .input_validation import normalize_digits
+from .vehicle_matching import VEHICLE_REGISTRATION, VEHICLE_STANDARDS, registered_specs, vehicle_standard
 from rest_framework.exceptions import ValidationError as ReviewValidationError
 from .operations import IDENTITY_PAIRS, required_credentials, driver_position, review_single_credential
 from .services import audit, mark_dossier_seen
@@ -371,27 +376,46 @@ class ShipmentDocumentAdmin(CapabilityAdmin):
 admin.site.register(User, AlamutUserAdmin)
 
 
-class VehicleAdminForm(forms.ModelForm):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        localize_vehicle_fields(self.fields, self.instance)
-
-    class Meta:
-        model = Vehicle
-        fields = "__all__"
-
-    def clean_specs(self):
-        specs = self.cleaned_data["specs"]
-        return {} if specs is None else specs
-
-
 @admin.register(Vehicle)
 class VehicleAdmin(CapabilityAdmin):
     capability = "dispatch"
     form = VehicleAdminForm
+    change_form_template = "admin/alamut_vehicle_change.html"
     list_per_page = 50
-    list_display = ("plate", "driver", "kind", "tractor_type", "trailer_type", "capacity", "available")
+    list_display = ("plate", "driver", "tractor_type", "trailer_type", "registered_capacity", "available")
     list_select_related = ("driver",)
+    readonly_fields = ("standard_vehicle_limits", "legacy_ground_height")
+    fieldsets = (
+        ("راننده و شناسه‌های خودرو", {"fields": ("driver", "plate", "license_number", "smart_card_number", "available")}),
+        ("کشنده، گاری و ظرفیت", {"fields": ("tractor_type", "trailer_type", "capacity", "standard_vehicle_limits")}),
+        ("مشخصات اتاق و بارگیر", {"fields": (
+            "spec_length", "spec_width", "spec_roomHeight", "spec_edgeHeight",
+            "spec_weight", "spec_floor", "spec_feature", "legacy_ground_height",
+        ), "classes": ("alamut-vehicle-specs",)}),
+    )
+
+    @admin.display(description="ظرفیت ثبت‌شده", ordering="capacity")
+    def registered_capacity(self, vehicle):
+        return vehicle_capacity_label(vehicle.capacity)
+
+    @admin.display(description="حدهای استاندارد این ترکیب")
+    def standard_vehicle_limits(self, vehicle):
+        standard = vehicle_standard(vehicle.tractor_type, vehicle.trailer_type) or {}
+        limits = []
+        if standard:
+            limits.append("تا " + quantity_label(standard["capacityTons"], "تن"))
+        for key, label in (("lengthCm", "طول"), ("widthCm", "عرض"), ("heightCm", "ارتفاع")):
+            if standard.get(key) is not None:
+                limits.append(label + " تا " + quantity_label(standard[key] / 100, "متر"))
+        return format_html('<span data-vehicle-standard>{}</span>', "، ".join(limits) or "—")
+
+    @admin.display(description="ارتفاع ثبت‌شده از کف زمین")
+    def legacy_ground_height(self, vehicle):
+        value = registered_specs(vehicle.specs).get("groundHeight")
+        if value is None or value == "":
+            return "—"
+        unit = "سانتی‌متر" if vehicle.trailer_type == "lowboy" else "متر"
+        return quantity_label(value, unit)
 
     def has_change_permission(self, request, obj=None):
         return self.allowed(request)
@@ -399,10 +423,33 @@ class VehicleAdmin(CapabilityAdmin):
     def get_readonly_fields(self, request, obj=None):
         return self.readonly_fields
 
+    def render_change_form(self, request, context, **kwargs):
+        form = context["adminform"].form
+        spec_labels = dict(vehicle_specs(form.original_specs))
+        context["vehicle_editor"] = {
+            "registration": VEHICLE_REGISTRATION,
+            "standards": VEHICLE_STANDARDS,
+            "tractor": form.initial.get("tractor_type", ""),
+            "trailer": form.initial.get("trailer_type", ""),
+            "legacySpecs": {
+                key: {"value": str(value), "label": spec_labels.get(SPEC_FIELDS[key][0], str(value))}
+                for key, value in form.original_specs.items()
+                if key in EDITABLE_SPECS
+                and value not in (None, "")
+            },
+        }
+        return super().render_change_form(request, context, **kwargs)
+
     def save_model(self, request, obj, form, change):
         super().save_model(request, obj, form, change)
         if form.changed_data:
-            audit(request.user, "vehicle.update", obj, {"fields": form.changed_data})
+            fields = {
+                "specs" if field.startswith("spec_") else field
+                for field in form.changed_data
+            }
+            if obj.specs != form.original_specs:
+                fields.add("specs")
+            audit(request.user, "vehicle.update", obj, {"fields": sorted(fields)})
 
 
 @admin.register(Inspection)
@@ -421,9 +468,61 @@ class InspectionAdmin(CapabilityAdmin):
         return super().render_change_form(request, context, **kwargs)
 
 
+@admin.register(Shipment)
+class ShipmentAdmin(CapabilityAdmin):
+    capability = "dispatch"
+    change_form_template = "admin/alamut_record_detail.html"
+    list_display = (
+        "title", "code", "registered_at", "shipment_status", "owner_name",
+        "origin", "destination", "loading_date",
+    )
+    list_display_links = ("title", "code")
+    list_filter = ("status", "created_at", "pickup_date", "urgency", "vehicle_type", "requires_inspector")
+    list_select_related = ("owner",)
+    list_per_page = 50
+    ordering = ("-created_at", "-pk")
+    search_fields = (
+        "title", "code", "owner__first_name", "owner__last_name", "owner__phone",
+        "owner__username", "origin", "destination",
+    )
+    search_help_text = "عنوان بار، کد رهگیری، نام یا شمارهٔ صاحب بار، مبدأ یا مقصد"
+
+    @admin.display(description="زمان ثبت", ordering="created_at")
+    def registered_at(self, shipment):
+        return admin_time(shipment.created_at)
+
+    @admin.display(description="تاریخ بارگیری", ordering="pickup_date")
+    def loading_date(self, shipment):
+        return admin_time(shipment.pickup_date)
+
+    @admin.display(description="وضعیت بار", ordering="status")
+    def shipment_status(self, shipment):
+        return format_html(
+            '<span class="alamut-status" data-status="{}">{}</span>',
+            shipment.status, shipment_status_label(shipment),
+        )
+
+    @admin.display(
+        description="صاحب بار",
+        ordering=Coalesce(
+            NullIf(Trim(Concat("owner__first_name", Value(" "), "owner__last_name")), Value("")),
+            "owner__username",
+        ),
+    )
+    def owner_name(self, shipment):
+        return str(shipment.owner)
+
+    def get_search_results(self, request, queryset, search_term):
+        results, distinct = super().get_search_results(request, queryset, search_term)
+        normalized_term = normalize_digits(search_term)
+        if normalized_term != search_term:
+            normalized, normalized_distinct = super().get_search_results(request, queryset, normalized_term)
+            return results | normalized, distinct or normalized_distinct
+        return results, distinct
+
+
 for capability, models in {
     "dispatch": [
-        Shipment,
         Offer,
         ShipmentEvent,
         Incident,

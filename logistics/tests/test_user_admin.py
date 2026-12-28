@@ -207,8 +207,7 @@ class UserManagementTests(TestCase):
             self.change_url(self.owner),
             {
                 "username": self.owner.username,
-                "first_name": "مینا",
-                "last_name": self.owner.last_name,
+                "full_name": "مینا " + self.owner.last_name,
                 "email": "me@example.test",
                 "company": "ترابر شمال",
                 "capabilities": "[]",

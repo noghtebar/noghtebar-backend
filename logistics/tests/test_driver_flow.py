@@ -412,29 +412,60 @@ class DriverFlowTests(TestCase):
         self.assertFalse(moved.data["destination_locked"])
         self.assertIn(moved.data["destination_address"], ["Warehouse B"])
 
-    def test_pod_requires_three_photos_and_code(self):
+    def test_pod_with_code_and_no_photos_releases_driver(self):
         shipment = self.shipment(
             status="near_destination",
             driver=self.users["driver"],
             inspector=self.users["inspector"],
         )
+        next_offer = self.shipment(status="approved", vehicle_type="trailer")
         self.as_role("driver")
         early = self.post(f"shipments/{shipment.pk}/pod/", {"code": "0000"})
         self.assertEqual(early.status_code, 400)
+        self.assertIn("کد تحویل نادرست است", str(early.data))
+        blocked = self.post(f"shipments/{next_offer.pk}/accept/", {})
+        self.assertEqual(blocked.status_code, 400, blocked.data)
+        self.assertIn("یک بار فعال", str(blocked.data))
         self.post(f"shipments/{shipment.pk}/delivery-code/", {})
         sms = SmsOutbox.objects.filter(phone="09120000008").latest("id")
         code = sms.body.rsplit(":", 1)[-1].strip()
-        for _ in range(3):
-            uploaded = self.client.post(
-                f"/api/shipments/{shipment.pk}/delivery-photos/",
-                {"file": png()},
-                format="multipart",
-            )
-            self.assertEqual(uploaded.status_code, 201, uploaded.data)
         done = self.post(f"shipments/{shipment.pk}/pod/", {"code": code})
         self.assertEqual(done.status_code, 200, done.data)
         self.assertEqual(done.data["status"], "delivered")
-        self.assertEqual(done.data["pod"]["photo_count"], 3)
+        self.assertTrue(done.data["pod"]["verified"])
+        self.assertEqual(done.data["pod"]["photo_count"], 0)
+
+        dashboard = self.client.get("/api/dashboard/")
+        self.assertEqual(dashboard.status_code, 200, dashboard.data)
+        self.assertEqual((dashboard.data["active"], dashboard.data["delivered"]), (0, 1))
+        summary = dashboard.data["driver"]
+        self.assertEqual((summary["active"], summary["completed"]), (0, 1))
+        active = self.client.get("/api/shipments/?tab=active").data["results"]
+        history = self.client.get("/api/shipments/?tab=history").data["results"]
+        self.assertEqual(active, [])
+        self.assertEqual([row["id"] for row in history], [shipment.pk])
+
+        accepted = self.post(f"shipments/{next_offer.pk}/accept/", {})
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        self.assertEqual(accepted.data["status"], "assigned")
+        shipment.refresh_from_db()
+        self.assertEqual(shipment.status, "delivered")
+
+    def test_pod_with_reason_succeeds_without_code_or_photos(self):
+        shipment = self.shipment(status="near_destination", driver=self.users["driver"])
+        self.as_role("driver")
+        path = f"shipments/{shipment.pk}/pod/"
+
+        rejected = self.post(path, {"reason": "  "})
+        self.assertEqual(rejected.status_code, 400, rejected.data)
+        self.assertIn("ذکر دلیل تحویل بدون کد الزامی است", str(rejected.data))
+
+        reason = "گیرنده پیامک را دریافت نکرد."
+        delivered = self.post(path, {"reason": reason})
+        self.assertEqual(delivered.status_code, 200, delivered.data)
+        self.assertEqual(delivered.data["status"], "delivered")
+        self.assertEqual(delivered.data["pod"]["exception_reason"], reason)
+        self.assertEqual(delivered.data["pod"]["photo_count"], 0)
 
     @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=False, DEMO_ENABLED=True, SMS_USERNAME="", SMS_PASSWORD="")
     def test_nearby_and_phone_login(self):

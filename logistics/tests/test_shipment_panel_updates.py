@@ -23,24 +23,31 @@ class ShipmentPanelUpdatesTests(TestCase):
             pickup_date=datetime(2026, 12, 17).date(),
         )
 
-    def test_schedule_rejects_started_windows_today_but_allows_future_days(self):
-        now = datetime(2026, 12, 17, 10, 30, tzinfo=timezone.utc)
-        with patch("django.utils.timezone.now", return_value=now):
-            for day, window, valid in (
-                (self.shipment.pickup_date, "08-12", False),
-                (self.shipment.pickup_date, "12-16", False),
-                (self.shipment.pickup_date, "16-20,20-24", True),
-                (self.shipment.pickup_date + timedelta(days=1), "08-12", True),
+    def test_schedule_allows_current_windows_until_their_end(self):
+        today = self.shipment.pickup_date
+        tomorrow = today + timedelta(days=1)
+        # 08:00 and 08:30 UTC are 11:30 and 12:00 in Tehran.
+        for utc_hour, utc_minute, day, window, valid in (
+            (8, 0, today, "08-12,12-16", True),
+            (8, 30, today, "08-12", False),
+            (8, 30, today, "12-16", True),
+            (10, 30, today, "08-12,12-16", False),
+            (10, 30, today, "12-16,16-20,20-24", True),
+            (10, 30, tomorrow, "08-12", True),
+            (20, 29, today, "20-24", True),
+        ):
+            now = datetime(2026, 12, 17, utc_hour, utc_minute, tzinfo=timezone.utc)
+            with self.subTest(now=now, day=day, window=window), patch(
+                "django.utils.timezone.now", return_value=now,
             ):
-                with self.subTest(day=day, window=window):
-                    serializer = ShipmentSerializer(
-                        self.shipment,
-                        data={"pickup_date": day.isoformat(), "pickup_window": window},
-                        partial=True,
-                    )
-                    self.assertEqual(serializer.is_valid(), valid, serializer.errors)
-                    if not valid:
-                        self.assertIn("pickup_window", serializer.errors)
+                serializer = ShipmentSerializer(
+                    self.shipment,
+                    data={"pickup_date": day.isoformat(), "pickup_window": window},
+                    partial=True,
+                )
+                self.assertEqual(serializer.is_valid(), valid, serializer.errors)
+                if not valid:
+                    self.assertIn("pickup_window", serializer.errors)
 
     def test_driver_can_report_arrival_without_starting_pickup(self):
         result = transition(self.shipment.pk, self.driver, "arrived_pickup")
@@ -69,3 +76,7 @@ class ShipmentPanelUpdatesTests(TestCase):
         standard = response.json()["tractors"]["trailer"]
         self.assertEqual(standard["capacityTons"], 27)
         self.assertIn("widthCm", standard["trailers"]["flatbed"])
+        registration = response.json()["registration"]
+        fields = registration["configurations"]["single_truck"]["side_open"]
+        self.assertEqual([field["key"] for field in fields], ["floor", "length", "width", "edgeHeight"])
+        self.assertIn("refrigerated", registration["discontinuedTrailers"])

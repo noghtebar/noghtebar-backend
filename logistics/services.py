@@ -18,7 +18,6 @@ ACTIVE_TRIP = [
     "in_transit",
     "near_destination",
     "on_hold",
-    "delivered",
 ]
 GPS_STATUSES = ["waybill", "in_transit", "near_destination"]
 
@@ -88,13 +87,14 @@ def invalidate_offer(shipment):
     invalidate_panel("shipment.changed", recipients - {shipment.driver_id})
 
 
-def event(shipment, user, note):
+def event(shipment, user, note, *, notify_participants=True):
     ShipmentEvent.objects.create(
         shipment=shipment, actor=user, status=shipment.status, note=note
     )
     audit(user, "shipment." + shipment.status, shipment, {"note": note})
-    priority = Notification.Priority.OPERATIONAL if shipment.status == "assigned" else Notification.Priority.ROUTINE
-    notify(shipment, shipment.get_status_display(), priority=priority)
+    if notify_participants:
+        priority = Notification.Priority.OPERATIONAL if shipment.status == "assigned" else Notification.Priority.ROUTINE
+        notify(shipment, shipment.get_status_display(), priority=priority)
 
 
 def driver_documents_valid(user):
@@ -227,6 +227,8 @@ def transition(shipment_id, user, target, note=""):
         ):
             raise ValidationError("برای بار حساس، تخصیص متصدی الزامی است.")
         if target in ["in_transit", "completed"]:
+            if target == "completed" and shipment.price is None:
+                raise ValidationError("ابتدا کرایهٔ محموله را تعیین کنید.")
             stage = "loading" if target == "in_transit" else "delivery"
             latest = shipment.current_inspections.filter(stage=stage).first()
             if not latest or not latest.passed:
@@ -268,6 +270,8 @@ def assign(shipment_id, user, driver, inspector, amount=None):
     driver = User.objects.select_for_update().get(pk=driver.pk)
     if shipment.status != "approved":
         raise ValidationError("ابتدا بار را تأیید کنید.")
+    if shipment.price is None and amount is None:
+        raise ValidationError("برای تخصیص، ابتدا کرایه را تعیین کنید یا راننده‌ای را انتخاب کنید که پیشنهاد کرایه ثبت کرده است.")
     if driver.role != "driver" or not driver.is_active or not driver.verified:
         raise ValidationError("راننده باید فعال و احراز شده باشد.")
     if not driver_documents_valid(driver):

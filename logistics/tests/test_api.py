@@ -83,15 +83,22 @@ class FreightTests(TestCase):
     def post(self, path, data):
         return self.client.post("/api/" + path, data, format="json")
 
-    def test_create_persists_event_notification_audit(self):
+    def test_owner_create_records_pending_without_notifying_until_approval(self):
         r = self.post("shipments/", self.payload())
         self.assertEqual(r.status_code, 201, r.data)
         self.assertEqual(r.data["status"], "pending")
         s = Shipment.objects.get(pk=r.data["id"])
         self.assertEqual(s.owner, self.users["owner"])
         self.assertEqual(s.events.count(), 1)
-        self.assertTrue(Notification.objects.filter(shipment=s, user=s.owner).exists())
+        self.assertFalse(Notification.objects.filter(shipment=s, user=s.owner).exists())
+        owner_events = RealtimeEvent.objects.filter(user_id=s.owner_id)
+        self.assertTrue(owner_events.filter(kind="shipment.changed").exists())
+        self.assertFalse(owner_events.filter(kind="notifications.changed").exists())
         self.assertTrue(AuditLog.objects.filter(action="shipment.pending").exists())
+        self.as_role("operator")
+        approved = self.post(f"shipments/{s.pk}/transition/", {"status": "approved"})
+        self.assertEqual(approved.status_code, 200, approved.data)
+        self.assertTrue(Notification.objects.filter(shipment=s, user=s.owner).exists())
 
     def test_draft_photos_bind_to_their_owner_and_purpose(self):
         image = b"\x89PNG\r\n\x1a\n" + b"image"
@@ -188,8 +195,28 @@ class FreightTests(TestCase):
             self.payload(weight=0),
             self.payload(price=-1),
             self.payload(cargo_value=-1),
+            self.payload(cargo_value="صد میلیون"),
+            self.payload(recipient_name="گیرنده ۲"),
         ]:
             self.assertEqual(self.post("shipments/", data).status_code, 400)
+
+    def test_owner_can_register_without_a_fare_and_accept_operator_price(self):
+        data = self.payload()
+        del data["price"]
+        response = self.post("shipments/", data)
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertIsNone(response.data["price"])
+        shipment_id = response.data["id"]
+
+        self.as_role("operator")
+        proposed = self.post(f"shipments/{shipment_id}/operator-price/", {"amount": 18000})
+        self.assertEqual(proposed.status_code, 200, proposed.data)
+        self.assertIsNone(proposed.data["price"])
+
+        self.as_role("owner")
+        accepted = self.post(f"shipments/{shipment_id}/price-response/", {"accept": True})
+        self.assertEqual(accepted.status_code, 200, accepted.data)
+        self.assertEqual(accepted.data["price"], 18000)
 
     def test_past_pickup_rejected(self):
         self.assertEqual(

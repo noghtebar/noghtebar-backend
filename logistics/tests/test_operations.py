@@ -5,6 +5,7 @@ from unittest.mock import patch
 from io import BytesIO
 from tempfile import TemporaryDirectory
 from PIL import Image
+from django.contrib.admin.templatetags.admin_list import result_headers
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -36,14 +37,14 @@ class VehicleAdminTests(TestCase):
         self.url = reverse("admin:logistics_vehicle_change", args=[self.vehicle.pk])
         self.fields = {
             "driver": self.replacement.pk,
-            "kind": "trailer",
             "plate": "12ب34567",
-            "capacity": "24.50",
-            "license_number": "1234567",
-            "tractor_type": "کشنده نمونه",
-            "trailer_type": "گاری نمونه",
+            "capacity": "24.5",
+            "license_number": "0123456789",
+            "tractor_type": "trailer",
+            "trailer_type": "flatbed",
             "smart_card_number": "0012345",
-            "specs": '{"length": 6}',
+            "spec_length": "13.6m",
+            "spec_width": "2.5-2.6",
         }
 
     def test_dispatch_admin_can_edit_and_save_vehicle_details(self):
@@ -51,16 +52,21 @@ class VehicleAdminTests(TestCase):
         self.assertContains(page, 'name="_save"')
         for field in [*self.fields, "available"]:
             self.assertContains(page, f'name="{field}"')
+        self.assertNotContains(page, 'name="kind"')
+        self.assertNotContains(page, 'name="specs"')
+        self.assertContains(page, 'step="0.1"')
+        self.assertContains(page, "حدهای استاندارد این ترکیب")
 
         result = self.client.post(self.url, self.fields)
         self.assertRedirects(result, reverse("admin:logistics_vehicle_changelist"))
         self.vehicle.refresh_from_db()
         self.assertEqual(self.vehicle.driver, self.replacement)
-        self.assertEqual(str(self.vehicle.capacity), self.fields["capacity"])
-        self.assertEqual(self.vehicle.specs, {"length": 6})
+        self.assertEqual(str(self.vehicle.capacity), "24.50")
+        self.assertEqual(self.vehicle.kind, "trailer")
+        self.assertEqual(self.vehicle.specs, {"length": "13.6m", "width": "2.5-2.6"})
         self.assertFalse(self.vehicle.available)
         for field in (
-            "kind", "plate", "license_number", "tractor_type", "trailer_type", "smart_card_number",
+            "plate", "license_number", "tractor_type", "trailer_type", "smart_card_number",
         ):
             self.assertEqual(getattr(self.vehicle, field), self.fields[field])
         self.assertTrue(AuditLog.objects.filter(
@@ -69,13 +75,31 @@ class VehicleAdminTests(TestCase):
 
     def test_vehicle_form_can_clear_room_specs(self):
         self.vehicle.specs = {"length": 6}
-        self.vehicle.save(update_fields=["specs"])
+        self.vehicle.tractor_type, self.vehicle.trailer_type = "trailer", "flatbed"
+        self.vehicle.save(update_fields=["specs", "tractor_type", "trailer_type"])
 
-        result = self.client.post(self.url, {**self.fields, "specs": ""})
+        result = self.client.post(self.url, {**self.fields, "spec_length": "", "spec_width": ""})
 
         self.assertRedirects(result, reverse("admin:logistics_vehicle_changelist"))
         self.vehicle.refresh_from_db()
         self.assertEqual(self.vehicle.specs, {})
+
+    def test_capacity_precision_and_configuration_are_validated(self):
+        response = self.client.post(self.url, {**self.fields, "capacity": "24.55", "trailer_type": "covered"})
+        errors = response.context["adminform"].form.errors
+        self.assertIn("capacity", errors)
+        self.assertIn("trailer_type", errors)
+
+    def test_editing_one_room_field_preserves_legacy_ground_height_and_capacity(self):
+        Vehicle.objects.filter(pk=self.vehicle.pk).update(
+            tractor_type="trailer", trailer_type="flatbed", capacity="24.55",
+            specs={"length": "13.6m", "width": "2.5-2.6", "groundHeight": "1.7"},
+        )
+        response = self.client.post(self.url, {**self.fields, "spec_width": "2.4-2.5"})
+        self.assertRedirects(response, reverse("admin:logistics_vehicle_changelist"))
+        self.vehicle.refresh_from_db()
+        self.assertEqual(str(self.vehicle.capacity), "24.55")
+        self.assertEqual(self.vehicle.specs, {"length": "13.6m", "width": "2.4-2.5", "groundHeight": "1.7"})
 
     def test_admin_without_dispatch_cannot_view_or_save_vehicle_details(self):
         self.operator.capabilities = ["finance"]
@@ -157,6 +181,47 @@ class OperationsTests(TestCase):
         self.assertCountEqual(user_ids[:2], [newer_driver.pk, self.other.pk])
         self.assertEqual(user_ids[2:4], [self.driver.pk, self.owner.pk])
         self.assertCountEqual(user_ids[4:], [approved_driver.pk, approved_owner.pk])
+
+    def test_shipment_directory_shows_dates_outcomes_and_searchable_owner(self):
+        self.operator.is_staff = True
+        self.operator.save(update_fields=["is_staff"])
+        self.owner.first_name, self.owner.last_name = "سارا", "احمدی نیا"
+        self.owner.save(update_fields=["first_name", "last_name"])
+        self.other.first_name, self.other.last_name = "آرش", "رضایی"
+        self.other.save(update_fields=["first_name", "last_name"])
+        client = Client()
+        client.force_login(self.operator)
+        approved = self.shipment(status=Shipment.Status.APPROVED)
+        pending = self.shipment(status=Shipment.Status.PENDING)
+        cancelled = self.shipment(status=Shipment.Status.CANCELLED)
+        latest = timezone.now()
+        Shipment.objects.filter(pk=approved.pk).update(title="قطعات کارخانه", code="QA-1234", created_at=latest)
+        Shipment.objects.filter(pk=cancelled.pk).update(owner=self.other, created_at=latest)
+        Shipment.objects.filter(pk=pending.pk).update(owner=self.other, created_at=latest - timedelta(days=8))
+
+        url = reverse("admin:logistics_shipment_changelist")
+        page = client.get(url)
+        changelist = page.context["cl"]
+        self.assertEqual(list(changelist.result_list), [cancelled, approved, pending])
+        for value in ("قطعات کارخانه", "QA-1234", "سارا احمدی نیا", "تأیید شده · آماده تخصیص", "در انتظار بررسی", "لغو شده"):
+            self.assertContains(page, value)
+        self.assertContains(page, timezone.localtime(latest).isoformat())
+        self.assertContains(page, approved.pickup_date.isoformat())
+        self.assertContains(page, reverse("admin:logistics_shipment_change", args=[approved.pk]))
+
+        headers = {header["text"]: header for header in result_headers(changelist)}
+        for title in ("عنوان", "زمان ثبت", "وضعیت بار", "صاحب بار", "مبدأ", "مقصد", "تاریخ بارگیری"):
+            self.assertTrue(headers[title]["sortable"], title)
+        ascending = client.get(url + headers["زمان ثبت"]["url_primary"])
+        self.assertEqual(ascending.context["cl"].result_list[0], pending)
+        by_owner = client.get(url + headers["صاحب بار"]["url_primary"])
+        self.assertEqual(list(by_owner.context["cl"].result_list), [cancelled, pending, approved])
+        for query in (
+            {"status__exact": "approved"},
+            {"q": "سارا احمدی نیا"},
+            {"q": "QA-۱۲۳۴"},
+        ):
+            self.assertEqual(list(client.get(url, query).context["cl"].result_list), [approved])
 
     def test_admin_record_actions_are_available_beyond_the_recent_operations_list(self):
         self.operator.is_staff = True
@@ -247,6 +312,7 @@ class OperationsTests(TestCase):
         page = client.get(url)
         for text in ["مشخصات راننده", "مدارک بارگذاری‌شده", "تأیید پرونده", "رد پرونده", "alamut/admin/admin.css"]:
             self.assertContains(page, text)
+        self.assertContains(page, '<option value="" hidden disabled selected>انتخاب کنید</option>', html=True)
         documents = list(self.driver.credentials.all())
         download = reverse("credential-download", args=[documents[0].pk])
         self.assertContains(page, download)
@@ -814,12 +880,12 @@ class OperationsTests(TestCase):
         other = Ticket.objects.create(user=self.other, subject="گفت‌وگوی کاربر دیگر")
         for ticket in (own, other):
             TicketMessage.objects.create(ticket=ticket, author=ticket.user, body="درخواست اصلاح اطلاعات")
-        fields.update(user_first_name="Updated", reason="نام با مدرک تطبیق داده شد")
+        fields.update(user_full_name="Updated Test", reason="نام با مدرک تطبیق داده شد")
         foreign = client.post(url, {**fields, "ticket": other.pk})
         self.assertEqual(foreign.status_code, 200)
         self.assertIn("ticket", foreign.context["form"].errors)
         self.assertEqual(client.post(url, {**fields, "ticket": own.pk}).status_code, 302)
-        accepted = client.post(url, {**fields, "ticket": own.pk, "user_first_name": "Stale"})
+        accepted = client.post(url, {**fields, "ticket": own.pk, "user_full_name": "Stale Test"})
         self.assertContains(accepted, "نسخهٔ پرونده تغییر کرده است")
         self.owner.refresh_from_db()
         self.assertEqual(self.owner.first_name, "Updated")

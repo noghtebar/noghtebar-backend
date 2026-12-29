@@ -9,22 +9,25 @@ from .models import *
 from .input_validation import (
     LICENSE_NUMBER_ERROR,
     NATIONAL_ID_ERROR,
+    PERSONAL_NAME_ERROR,
     POSTAL_CODE_ERROR,
     digits_ok,
     national_id_ok,
     normalize_digits,
+    personal_name_ok,
     postal_code_ok,
 )
 from .services import dossier_locked, driver_market_enabled, owner_block_message, versioned_file_url
 from .places import TEHRAN_ZONES, haversine, lookup
 from .vehicle_matching import (
-    DISCONTINUED_TRAILERS, TRACTOR_ALIASES, TRACTOR_KINDS, TRAILER_ALIASES,
+    CAPACITY_PRECISION_ERROR, CAPACITY_STEP, DISCONTINUED_TRAILERS, TRACTOR_ALIASES, TRACTOR_KINDS, TRAILER_ALIASES,
     TRAILER_LABELS, TRAILER_VARIANTS, resolve,
 )
 
 
 class LocalizedInputSerializer(serializers.ModelSerializer):
     digit_fields = ()
+    personal_name_fields = ()
 
     def to_internal_value(self, data):
         if isinstance(data, Mapping):
@@ -32,11 +35,22 @@ class LocalizedInputSerializer(serializers.ModelSerializer):
             for name in self.digit_fields:
                 if isinstance(data.get(name), str):
                     data[name] = normalize_digits(data[name])
-        return super().to_internal_value(data)
+        values = super().to_internal_value(data)
+        invalid_names = {
+            field: [PERSONAL_NAME_ERROR]
+            for field in self.personal_name_fields
+            if values.get(field)
+            and values[field] != getattr(self.instance, field, None)
+            and not personal_name_ok(values[field])
+        }
+        if invalid_names:
+            raise serializers.ValidationError(invalid_names)
+        return values
 
 
 class UserSerializer(LocalizedInputSerializer):
     digit_fields = ("phone", "national_id", "postal_code")
+    personal_name_fields = ("first_name", "last_name")
     name = serializers.CharField(source="get_full_name", read_only=True)
     vehicle = serializers.SerializerMethodField()
     driver_market_enabled = serializers.SerializerMethodField()
@@ -152,7 +166,14 @@ class VehicleSerializer(LocalizedInputSerializer):
         )
         if changed and trailer in DISCONTINUED_TRAILERS:
             raise serializers.ValidationError({"trailer_type": "این نوع گاری دیگر قابل انتخاب نیست."})
+        if changed and trailer not in TRAILER_VARIANTS.get(tractor, ()):
+            raise serializers.ValidationError({"trailer_type": "این نوع گاری با کشندهٔ انتخاب‌شده سازگار نیست."})
         return data
+
+    def validate_capacity(self, value):
+        if value != getattr(self.instance, "capacity", None) and value != value.quantize(CAPACITY_STEP):
+            raise serializers.ValidationError(CAPACITY_PRECISION_ERROR)
+        return value
 
     def validate_license_number(self, value):
         tractor = getattr(self.instance, "tractor_type", "")
@@ -312,6 +333,7 @@ class LocationSerializer(serializers.ModelSerializer):
 
 class ShipmentSerializer(LocalizedInputSerializer):
     digit_fields = ("recipient_phone", "recipient_national_id", "recipient_postal_code")
+    personal_name_fields = ("recipient_name",)
     market_preview_fields = (
         "id", "code", "title", "status", "origin", "destination", "vehicle_type",
         "origin_province", "destination_province",
@@ -737,6 +759,7 @@ class NotificationSerializer(serializers.ModelSerializer):
 
 class ContactSerializer(LocalizedInputSerializer):
     digit_fields = ("phone",)
+    personal_name_fields = ("name",)
     class Meta:
         model = ContactRequest
         fields = ["name", "phone", "message"]

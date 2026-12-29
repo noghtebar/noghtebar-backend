@@ -26,7 +26,7 @@
             <h2>مشخصات راننده</h2>
             {% include "admin/alamut_case_profile_photo.html" %}
             <dl class="alamut-details">
-                <div class="alamut-edit-row"><dt class="visually-hidden">نام و نام خانوادگی</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=user_first_name#id_user_first_name" aria-label="اصلاح نام و نام خانوادگی"><span><small>نام و نام خانوادگی</small><br>{{ driver }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
+                <div class="alamut-edit-row"><dt class="visually-hidden">نام و نام خانوادگی</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=user_full_name#id_user_full_name" aria-label="اصلاح نام و نام خانوادگی"><span><small>نام و نام خانوادگی</small><br>{{ driver }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
                 <dt>شمارهٔ همراه</dt><dd><bdi>{{ driver.phone|default:"—" }}</bdi></dd>
                 {% if driver.email %}<div class="alamut-edit-row"><dt class="visually-hidden">ایمیل</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=user_email#id_user_email" aria-label="اصلاح ایمیل"><span><small>ایمیل</small><br><bdi>{{ driver.email }}</bdi></span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>{% endif %}
                 {% if driver.company %}<div class="alamut-edit-row"><dt class="visually-hidden">شرکت</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=user_company#id_user_company" aria-label="اصلاح شرکت"><span><small>شرکت</small><br>{{ driver.company }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>{% endif %}
@@ -45,7 +45,7 @@
                 <div class="alamut-edit-row"><dt class="visually-hidden">نوع گاری</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=vehicle_trailer_type#id_vehicle_trailer_type" aria-label="اصلاح نوع گاری"><span><small>نوع گاری</small><br>{{ vehicle.trailer_type|trailer_label|default:"ثبت نشده" }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
                 <div class="alamut-edit-row"><dt class="visually-hidden">شمارهٔ هوشمند</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=vehicle_smart_card_number#id_vehicle_smart_card_number" aria-label="اصلاح شمارهٔ هوشمند"><span><small>شمارهٔ هوشمند</small><br><bdi>{{ vehicle.smart_card_number|default:"—" }}</bdi></span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
                 <div class="alamut-edit-row"><dt class="visually-hidden">پلاک</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=vehicle_plate#id_vehicle_plate" aria-label="اصلاح پلاک"><span><small>پلاک</small><br><bdi>{{ vehicle.plate|default:"—" }}</bdi></span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
-                <div class="alamut-edit-row"><dt class="visually-hidden">ظرفیت ثبت‌شدهٔ این خودرو (تن)</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=vehicle_capacity#id_vehicle_capacity" aria-label="اصلاح ظرفیت ثبت‌شدهٔ این خودرو (تن)"><span><small>ظرفیت ثبت‌شدهٔ این خودرو (تن)</small><br>{{ vehicle.capacity|default_if_none:"—"|default:"—" }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
+                <div class="alamut-edit-row"><dt class="visually-hidden">ظرفیت ثبت‌شدهٔ این خودرو</dt><dd><a class="alamut-edit-value" href="{{ correction_url }}?field=vehicle_capacity#id_vehicle_capacity" aria-label="اصلاح ظرفیت ثبت‌شدهٔ این خودرو (تن)"><span><small>ظرفیت ثبت‌شدهٔ این خودرو</small><br>{{ vehicle.capacity|vehicle_capacity }}</span>{% include "admin/alamut_edit_icon.html" %}</a></dd></div>
                 {% if vehicle_standard %}
                     <dt>ظرفیت استاندارد خودرو (تن)</dt><dd>{{ vehicle_standard.capacityTons }}</dd>
                     {% if vehicle_standard.lengthCm %}<dt>طول استاندارد (سانتی‌متر)</dt><dd>{{ vehicle_standard.lengthCm }}</dd>{% endif %}
@@ -130,7 +130,7 @@
                 <div>
                     <label for="review-status">تصمیم نهایی</label>
                     <select id="review-status" name="status" required>
-                        <option value="">انتخاب کنید</option>
+                        <option value="" hidden disabled{% if decision != "approved" and decision != "rejected" %} selected{% endif %}>انتخاب کنید</option>
                         <option value="approved"{% if decision == "approved" %} selected{% endif %}>تأیید پرونده</option>
                         <option value="rejected"{% if decision == "rejected" %} selected{% endif %}>رد پرونده و درخواست اصلاح</option>
                     </select>

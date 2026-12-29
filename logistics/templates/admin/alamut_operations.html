@@ -17,31 +17,45 @@
 {% if incidents %}<section class="ops-section"><h2>{% if selected %}رخداد{% else %}رخدادهای باز{% endif %}</h2><p><a href="{% url 'admin:logistics_incident_changelist' %}">همهٔ رخدادها</a></p>{% for item in incidents %}<article class="ops-row"><h3>{{ item.shipment.code }} · {{ item.get_kind_display }} · {{ item.get_severity_display }}</h3><p>{{ item.description }}</p>{% if item.status == "resolved" %}<p>نتیجهٔ رسیدگی: {{ item.resolution }}</p>{% else %}<form method="post" class="ops-form">{% csrf_token %}<input type="hidden" name="action" value="resolve"><input type="hidden" name="record" value="{{ item.id }}"><label>اقدام اصلاحی <textarea name="resolution" minlength="10" maxlength="3000" required></textarea></label><button>ثبت رفع رخداد</button></form>{% endif %}</article>{% endfor %}</section>{% endif %}
 {% if not selected and 'verification' in caps %}<section class="ops-section"><h2>صف پرونده‌های راننده</h2>
 <div data-ops-live="driver-queue">{% for item in queue %}<p><a href="?driver={{ item.user_id }}">{{ item.user }} — {% with stamp=item.submitted_at|default_if_none:item.updated_at %}{{ stamp|jalali_time }}{% endwith %}</a> · <a href="{% url 'admin:logistics_driverprofile_change' item.pk %}">باز کردن پرونده</a></p>{% empty %}<p>پرونده‌ای در انتظار بررسی نیست.</p>{% endfor %}</div>
-{% if review %}<h3>{{ review.user.name }}</h3><dl>{% for label,value in review.fields %}<dt>{{ label }}</dt><dd>{{ value|default:'—' }}</dd>{% endfor %}</dl><p>پلاک: {{ review.vehicle.plate }} · ظرفیت ثبت‌شدهٔ خودرو: {{ review.vehicle.capacity }} تن{% if review.vehicle_standard %} · ظرفیت استاندارد: {{ review.vehicle_standard.capacityTons }} تن{% endif %} · شماره گواهینامه: {{ review.vehicle.license_number }}</p>
+{% if review %}<h3>{{ review.user.name }}</h3><dl>{% for label,value in review.fields %}<dt>{{ label }}</dt><dd>{{ value|default:'—' }}</dd>{% endfor %}</dl><p>پلاک: {{ review.vehicle.plate }} · ظرفیت ثبت‌شدهٔ خودرو: {{ review.vehicle.capacity|vehicle_capacity }}{% if review.vehicle_standard %} · ظرفیت استاندارد: {{ review.vehicle_standard.capacityTons }} تن{% endif %} · شماره گواهینامه: {{ review.vehicle.license_number }}</p>
 <form method="post">{% csrf_token %}<input type="hidden" name="action" value="review"><input type="hidden" name="record" value="{{ review.user.id }}"><input type="hidden" name="submission" value="{{ review.submission }}">
 {% for doc in review.documents %}<div class="ops-doc"><a href="{{ doc.url }}">{{ doc.label }} — {{ doc.name }}</a><label>نتیجه <select name="document_{{ doc.id }}"><option value="pending">بررسی نشده</option><option value="approved">تأیید</option><option value="rejected">رد</option></select></label><label>دلیل رد <input name="reason_{{ doc.id }}" maxlength="1000"></label></div>{% endfor %}
 <div class="ops-form"><label>نتیجه پرونده <select name="status"><option value="approved">تأیید همکاری</option><option value="rejected">نیازمند اصلاح</option></select></label><label>توضیح <textarea name="note" maxlength="2000"></textarea></label><button type="submit">ثبت نتیجه بررسی</button></div></form>{% endif %}</section>{% endif %}
-{% if 'dispatch' in caps and not selected or section == 'shipment' %}<section class="ops-section"><h2>{% if selected %}محموله{% else %}۵۰ محمولهٔ اخیر{% endif %}</h2><p><a href="{% url 'admin:logistics_shipment_changelist' %}">همهٔ بارها</a></p>{% if not selected %}<div data-ops-live="shipments">{% endif %}{% for item in shipments %}<article class="ops-row"><h3>{{ item.code }} — {{ item.title }}</h3>
-<p>{{ item.origin }} ← {{ item.destination }} — <span {% if selected %}data-live-shipment-status aria-live="polite"{% endif %}>{{ item.get_status_display }}</span></p>
+{% if 'dispatch' in caps and not selected or section == 'shipment' %}<section class="ops-section"><h2>{% if selected %}محموله{% else %}۵۰ محمولهٔ اخیر{% endif %}</h2><p><a href="{% url 'admin:logistics_shipment_changelist' %}">همهٔ بارها</a></p>{% if not selected %}<div data-ops-live="shipments">{% endif %}{% for item in shipments %}<article class="ops-row"><h3>{{ item.code }} — {% if selected %}{{ item.title }}{% else %}<a href="?section=shipment&amp;record={{ item.pk }}">{{ item.title }}</a>{% endif %}</h3>
+<p>{{ item.origin }} ← {{ item.destination }} · <span class="alamut-status" data-status="{{ item.status }}"{% if selected %} data-live-shipment-status aria-live="polite"{% endif %}>{{ item|shipment_status_label }}</span></p>
+<p>صاحب بار {{ item.owner }} · زمان ثبت {{ item.created_at|jalali_time }} · تاریخ بارگیری {{ item.pickup_date|jalali_time }}</p>
 <p>راننده {{ item.driver|default:'تخصیص نیافته' }} · متصدی {{ item.inspector|default:'تخصیص نیافته' }}</p>
+{% if item.price is None and item.status == 'pending' or item.price is None and item.status == 'approved' %}
+  {% if item.price_status == 'proposed' %}
+    <p>پیشنهاد کرایهٔ {{ item.operator_price|persian_amount }} تومان در انتظار تأیید صاحب بار است.</p>
+  {% else %}
+    <form method="post" class="ops-form">
+      {% csrf_token %}
+      <input type="hidden" name="record" value="{{ item.pk }}">
+      <input type="hidden" name="action" value="operator_price">
+      <label>کرایهٔ پیشنهادی اپراتور (تومان) <input name="amount" type="number" min="1000" required></label>
+      <button>ارسال پیشنهاد به صاحب بار</button>
+    </form>
+  {% endif %}
+{% endif %}
 {% if item.operation_statuses %}<form method="post" class="ops-form">{% csrf_token %}<input type="hidden" name="record" value="{{ item.id }}"><input type="hidden" name="action" value="transition"><label>مرحله <select name="status">{% for value, label in item.operation_statuses %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select></label><label>یادداشت <input name="note" maxlength="1000"></label><button>ثبت مرحله</button></form>{% endif %}
 {% if item.status == 'approved' %}
 <h4>پیشنهادهای کرایه</h4>
 <ul>{% for offer in item.offers.all %}
   <li>{{ offer.driver }} · {{ offer.amount|persian_amount }} تومان{% if offer.note %} · {{ offer.note }}{% endif %}</li>
 {% empty %}
-  <li>هنوز پیشنهادی ثبت نشده است. کرایهٔ درخواست {{ item.price|persian_amount }} تومان است.</li>
+  <li>هنوز پیشنهادی ثبت نشده است. {% if item.price is None %}کرایه تعیین نشده است.{% else %}کرایهٔ درخواست {{ item.price|persian_amount }} تومان است.{% endif %}</li>
 {% endfor %}</ul>
 <form method="post" class="ops-form">
   {% csrf_token %}
   <input type="hidden" name="record" value="{{ item.id }}">
   <input type="hidden" name="action" value="assign">
   <label>راننده <select name="driver" required>
-    <option value="" disabled selected>انتخاب راننده</option>
+    <option value="" hidden disabled selected>انتخاب راننده</option>
     {% for driver in drivers %}<option value="{{ driver.id }}">{{ driver }}</option>{% endfor %}
   </select></label>
   <label>متصدی <select name="inspector" required>
-    <option value="" disabled selected>انتخاب متصدی</option>
+    <option value="" hidden disabled selected>انتخاب متصدی</option>
     {% for inspector in inspectors %}<option value="{{ inspector.id }}">{{ inspector }}</option>{% endfor %}
   </select></label>
   <button>تخصیص</button>
@@ -54,7 +68,7 @@
   <input type="hidden" name="record" value="{{ item.pk }}">
   <input type="hidden" name="action" value="assign_inspector">
   <label>متصدی <select name="inspector" required>
-    <option value="" disabled selected>انتخاب متصدی</option>
+    <option value="" hidden disabled selected>انتخاب متصدی</option>
     {% for inspector in inspectors %}<option value="{{ inspector.pk }}">{{ inspector }}</option>{% endfor %}
   </select></label>
   <button>تخصیص متصدی</button>

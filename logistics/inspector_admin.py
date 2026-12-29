@@ -15,6 +15,7 @@ from rest_framework.exceptions import ValidationError
 from .input_validation import normalize_phone
 from .inspector_flow import create_inspector, update_inspector
 from .models import User
+from .name_forms import FullNameField, combine_posted_name, name_parts
 
 
 def can_manage_inspector_dossiers(user):
@@ -34,15 +35,21 @@ class InspectorPhoneForm(forms.Form):
 
 
 class InspectorDossierForm(forms.Form):
-    first_name = forms.CharField(label="نام", max_length=150)
-    last_name = forms.CharField(label="نام خانوادگی", max_length=150)
+    full_name = FullNameField()
     notes = forms.CharField(
         label="یادداشت", max_length=500, required=False, widget=forms.Textarea(attrs={"rows": 3})
     )
 
+    def __init__(self, data=None, *args, inspector=None, **kwargs):
+        super().__init__(combine_posted_name(data, user=inspector), *args, **kwargs)
+        self.inspector = inspector
+
+    def clean_full_name(self):
+        return name_parts(self.cleaned_data["full_name"], self.inspector)
+
 
 class InspectorDossierCreateForm(InspectorDossierForm, InspectorPhoneForm):
-    field_order = ("first_name", "last_name", "phone", "notes")
+    field_order = ("full_name", "phone", "notes")
 
 
 RELOAD_DOSSIER = "پرونده تغییر کرده است. صفحه را دوباره بارگذاری کنید و تغییرات خود را ثبت کنید."
@@ -115,25 +122,26 @@ def inspector_dossier(request, site, inspector_id=None):
         )
         account = getattr(inspector, "inspector_account", None)
         initial = {
-            "first_name": inspector.first_name,
-            "last_name": inspector.last_name,
+            "full_name": inspector.get_full_name(),
             "notes": account.notes if account else "",
         }
         initial["version"] = salted_hmac(
             "inspector-dossier", json.dumps([inspector.pk, initial], sort_keys=True)
         ).hexdigest()
-        form = InspectorDossierEditForm(None if changing_phone else data, initial=initial)
+        form = InspectorDossierEditForm(None if changing_phone else data, initial=initial, inspector=inspector)
 
     submitted_form = phone_form if changing_phone else form
     if submitted_form.is_valid():
         try:
             if inspector is None:
-                create_inspector(request.user, submitted_form.cleaned_data)
+                values = submitted_form.cleaned_data.copy()
+                create_inspector(request.user, {**values.pop("full_name"), **values})
             elif submitted_form.has_changed():
                 changes = {
                     field: submitted_form.cleaned_data[field]
                     for field in submitted_form.changed_data
                 }
+                changes.update(changes.pop("full_name", {}))
                 update_inspector(request.user, inspector.pk, changes)
         except ValidationError as error:
             for detail in error.detail:

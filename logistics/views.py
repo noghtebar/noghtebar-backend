@@ -1182,9 +1182,9 @@ def vehicle(request):
 @extend_schema(responses=OpenApiTypes.OBJECT)
 @api_view(["GET"])
 def vehicle_standards(request):
-    from .vehicle_matching import VEHICLE_STANDARDS
+    from .vehicle_matching import VEHICLE_REGISTRATION, VEHICLE_STANDARDS
 
-    return Response({"tractors": VEHICLE_STANDARDS})
+    return Response({"tractors": VEHICLE_STANDARDS, "registration": VEHICLE_REGISTRATION})
 
 
 @extend_schema(responses=UserSerializer(many=True))

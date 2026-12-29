@@ -5,7 +5,7 @@ from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 from django.db import models
 
-from .vehicle_matching import TRACTOR_ALIASES, TRAILER_ALIASES, TRAILER_LABELS, registered_specs, resolve
+from .vehicle_matching import TRACTOR_ALIASES, TRAILER_ALIASES, TRAILER_LABELS, capacity_tenths, registered_specs, resolve
 
 TRACTOR_LABELS = {
     "khavar": "خاور/۹۱۱", "single_truck": "کامیون تک", "tandem_truck": "کامیون جفت", "trailer": "تریلی",
@@ -77,12 +77,23 @@ def vehicle_specs(value):
         yield label, localized
 
 
+def vehicle_capacity_label(value):
+    if value is None or value == "":
+        return "—"
+    return quantity_label(capacity_tenths(value), "تن").replace(".", "٫")
+
+
 def admin_time(value):
     if not value:
         return "—"
     if isinstance(value, datetime) and timezone.is_aware(value):
         value = timezone.localtime(value)
     return format_html('<time data-jalali datetime="{}">—</time>', value.isoformat())
+
+
+def shipment_status_label(shipment):
+    label = shipment.get_status_display()
+    return f"تأیید شده · {label}" if shipment.status == "approved" else label
 
 
 def detail_table(rows):
@@ -100,7 +111,7 @@ LOCALIZED_ADMIN_FIELDS = {
     "actual_vehicle": vehicle_label,
     "vehicle_type": vehicle_label,
     "weight": lambda value: quantity_label(value, "تن"),
-    "capacity": lambda value: quantity_label(value, "تن"),
+    "capacity": vehicle_capacity_label,
     **{field: (lambda value: quantity_label(value, "متر")) for field in ("length_m", "width_m", "height_m")},
     **{field: (lambda value: quantity_label(value, "کیلوگرم")) for field in ("weight_empty", "weight_full", "weight_net")},
     "accuracy": lambda value: quantity_label(value, "متر"),

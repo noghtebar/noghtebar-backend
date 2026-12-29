@@ -1,6 +1,6 @@
 import json
 import re
-from decimal import Decimal
+from decimal import Decimal, ROUND_DOWN
 from pathlib import Path
 
 from django.db.models import Q
@@ -14,19 +14,39 @@ TRAILER_LABELS = {
     "transit_tent": "ترانزیت چادری", "blade_container": "تیغه (کانتینربر)",
     "container": "کانتینر", "lowboy": "کمرشکن", "bogie": "بوژی",
 }
-TRUCK_VARIANTS = {"open", "side_open", "covered", "dump", "refrigerated"}
-TRAILER_VARIANTS = {
-    "khavar": TRUCK_VARIANTS | {"covered_big"},
-    "single_truck": TRUCK_VARIANTS,
-    "tandem_truck": TRUCK_VARIANTS,
-    "trailer": set(TRAILER_LABELS) - (TRUCK_VARIANTS - {"dump", "refrigerated"}) - {"covered_big"},
-}
-DISCONTINUED_TRAILERS = {"refrigerated", "lowboy", "bogie"}
 HEIGHT_EXEMPT = {"open", "dump", "half_edge", "edged", "side_open"}
 with Path(__file__).with_name("vehicle_standards.json").open(encoding="utf-8") as catalog:
     VEHICLE_STANDARDS = json.load(catalog)["tractors"]
 
+with Path(__file__).with_name("vehicle_registration.json").open(encoding="utf-8") as catalog:
+    _registration = json.load(catalog)
+
+VEHICLE_REGISTRATION = {
+    key: _registration[key] for key in ("tractors", "trailers", "discontinuedTrailers")
+}
+VEHICLE_REGISTRATION["configurations"] = {
+    tractor: {
+        trailer: [
+            {**field, "options": _registration["options"][field["options"]]}
+            for field in fields
+        ]
+        for trailer, fields in trailers.items()
+    }
+    for tractor, trailers in _registration["configurations"].items()
+}
+TRAILER_VARIANTS = {
+    tractor: {choice["value"] for choice in choices}
+    for tractor, choices in VEHICLE_REGISTRATION["trailers"].items()
+}
+DISCONTINUED_TRAILERS = set(VEHICLE_REGISTRATION["discontinuedTrailers"])
+
 STANDARD_CAPACITY = {tractor: values["capacityTons"] for tractor, values in VEHICLE_STANDARDS.items()}
+CAPACITY_STEP = Decimal("0.1")
+CAPACITY_PRECISION_ERROR = "ظرفیت را حداکثر با یک رقم اعشار وارد کنید."
+
+
+def capacity_tenths(value):
+    return Decimal(value).quantize(CAPACITY_STEP, rounding=ROUND_DOWN)
 
 
 def fold(value):
@@ -57,6 +77,7 @@ TRAILER_ALIASES = {key: (key, label) for key, label in TRAILER_LABELS.items()}
 TRAILER_ALIASES["blade_container"] += ("کانتینربر",)
 TRAILER_ALIASES["half_edge"] += ("نیم لبه",)
 TRAILER_ALIASES["side_open"] += ("بغل‌بازشو", "بغربازشو")
+TRAILER_ALIASES["transit_tent"] += ("ترانزیت (چادری)",)
 
 
 def max_meters(raw):

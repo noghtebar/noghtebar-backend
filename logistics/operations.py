@@ -102,6 +102,7 @@ def validate_identity_image(file):
 
 class ProfileSerializer(LocalizedInputSerializer):
     digit_fields = ("national_id", "license_number", "emergency_phone")
+    personal_name_fields = ("first_name", "last_name", "emergency_name")
     first_name = serializers.CharField(write_only=True, max_length=150, required=False)
     last_name = serializers.CharField(write_only=True, max_length=150, required=False)
 
@@ -544,6 +545,7 @@ class ActivitySerializer(serializers.ModelSerializer):
 
 class LeadSerializer(LocalizedInputSerializer):
     digit_fields = ("phone",)
+    personal_name_fields = ("name",)
     activities = ActivitySerializer(many=True, read_only=True)
     assigned_name = serializers.CharField(
         source="assigned_to.get_full_name", read_only=True, default=""
@@ -651,6 +653,7 @@ class FollowUpViewSet(viewsets.ModelViewSet):
 
 class AddressSerializer(LocalizedInputSerializer):
     digit_fields = ("phone",)
+    personal_name_fields = ("recipient_name",)
     class Meta:
         model = SavedAddress
         exclude = ["user"]

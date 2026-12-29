@@ -1,7 +1,8 @@
 from django import template
 
 from logistics.admin_localization import (
-    admin_time, detail_table, field_formatter, quantity_label, tractor_label, trailer_label,
+    admin_time, detail_table, field_formatter, quantity_label, shipment_status_label,
+    tractor_label, trailer_label, vehicle_capacity_label,
 )
 from logistics.inspector_flow import inspection_review_rows
 
@@ -10,6 +11,8 @@ register.filter("jalali_time", admin_time)
 register.filter("tractor_label", tractor_label)
 register.filter("trailer_label", trailer_label)
 register.filter("quantity_label", quantity_label)
+register.filter("shipment_status_label", shipment_status_label)
+register.filter("vehicle_capacity", vehicle_capacity_label)
 
 
 @register.filter

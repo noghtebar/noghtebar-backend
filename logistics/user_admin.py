@@ -1,7 +1,7 @@
 from django import forms
 from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin
-from django.contrib.auth.forms import UserChangeForm
+from django.contrib.auth.forms import AdminUserCreationForm, UserChangeForm
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Case, CharField, Q, Value, When
@@ -23,6 +23,7 @@ from .input_validation import (
     postal_code_ok,
 )
 from .driver_flow import expire_phone_codes
+from .name_forms import FullNameField, combine_posted_name, name_parts
 from .inspector_flow import unassign_open_inspections
 from .models import (
     DriverProfile,
@@ -61,7 +62,34 @@ class VerificationFilter(admin.SimpleListFilter):
         return queryset
 
 
-class ProfileForm(UserChangeForm):
+class PersonalNameFormMixin:
+    def __init__(self, data=None, *args, **kwargs):
+        super().__init__(combine_posted_name(data, user=kwargs.get("instance")), *args, **kwargs)
+        if "full_name" in self.fields:
+            self.initial["full_name"] = self.instance.get_full_name()
+        self.changed_name_fields = set()
+
+    def clean(self):
+        data = super().clean()
+        if "full_name" in data and "full_name" in self.changed_data:
+            try:
+                parts = name_parts(data["full_name"], self.instance, required=False)
+            except ValidationError as error:
+                self.add_error("full_name", error)
+            else:
+                for field, value in parts.items():
+                    if value != getattr(self.instance, field):
+                        setattr(self.instance, field, value)
+                        self.changed_name_fields.add(field)
+        return data
+
+
+class AccountCreationForm(PersonalNameFormMixin, AdminUserCreationForm):
+    full_name = FullNameField(required=False)
+
+
+class ProfileForm(PersonalNameFormMixin, UserChangeForm):
+    full_name = FullNameField(required=False)
     capabilities = forms.JSONField(label="سطوح دسترسی", required=False)
 
     def clean_national_id(self):
@@ -188,6 +216,7 @@ def reopen_identity_review(user, fields):
 
 class AlamutUserAdmin(LocalizedAdminColumns, UserAdmin):
     form = ProfileForm
+    add_form = AccountCreationForm
     change_form_template = "admin/alamut_user_profile.html"
     list_display = (
         "display_name",
@@ -219,8 +248,7 @@ class AlamutUserAdmin(LocalizedAdminColumns, UserAdmin):
             {
                 "fields": (
                     "phone",
-                    "first_name",
-                    "last_name",
+                    "full_name",
                     "role",
                     "company",
                     "verified",
@@ -231,7 +259,7 @@ class AlamutUserAdmin(LocalizedAdminColumns, UserAdmin):
     profile_fieldsets = (
         (
             "مشخصات کاربر",
-            {"fields": ("username", ("first_name", "last_name"), "email", "company")},
+            {"fields": ("username", "full_name", "email", "company")},
         ),
         (
             "وضعیت حساب",
@@ -304,7 +332,15 @@ class AlamutUserAdmin(LocalizedAdminColumns, UserAdmin):
         return super().get_fieldsets(request, obj)
 
     def get_readonly_fields(self, request, obj=None):
-        return self.readonly_fields if obj else ()
+        if obj is None:
+            return ()
+        if not self.has_change_permission(request, obj):
+            return (*self.readonly_fields, "full_name")
+        return self.readonly_fields
+
+    @admin.display(description="نام و نام خانوادگی")
+    def full_name(self, user):
+        return user.get_full_name()
 
     def lookup_allowed(self, lookup, value, request=None):
         if (
@@ -344,7 +380,7 @@ class AlamutUserAdmin(LocalizedAdminColumns, UserAdmin):
                 results |= queryset.filter(phone=phone)
         return results, distinct
 
-    @admin.display(description="نام", ordering="first_name")
+    @admin.display(description="نام و نام خانوادگی", ordering="first_name")
     def display_name(self, user):
         return user.get_full_name() or "—"
 
@@ -425,7 +461,7 @@ class AlamutUserAdmin(LocalizedAdminColumns, UserAdmin):
                 InspectorAccount.objects.get_or_create(user=obj)
             audit(request.user, "user.admin.create", obj)
             return
-        fields = set(form.changed_data)
+        fields = (set(form.changed_data) - {"full_name"}) | form.changed_name_fields
         if not fields:
             return
         if reopen_identity_review(obj, fields):

@@ -284,8 +284,17 @@ def assign(shipment_id, user, driver, inspector, amount=None):
 
     if not vehicle_matches(shipment, driver.vehicle):
         raise ValidationError("نوع، ظرفیت یا ابعاد خودرو با بار مطابقت ندارد.")
-    if Shipment.objects.filter(driver=driver, status__in=ACTIVE_TRIP).exists():
-        raise ValidationError("راننده یک سفر فعال دارد.")
+    active_shipment_id = (
+        Shipment.objects.filter(driver=driver, status__in=ACTIVE_TRIP)
+        .order_by("-pk")
+        .values_list("pk", flat=True)
+        .first()
+    )
+    if active_shipment_id is not None:
+        raise ValidationError({
+            "detail": "راننده یک سفر فعال دارد.",
+            "active_shipment_id": str(active_shipment_id),
+        })
     shipment.driver = driver
     shipment.inspector = inspector
     shipment.status = "assigned"

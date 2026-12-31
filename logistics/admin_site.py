@@ -12,6 +12,7 @@ from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Count, Min, Prefetch, Q
 from django.utils import timezone
+from django.utils.html import format_html
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
@@ -481,6 +482,19 @@ class AlamutAdminSite(admin.AdminSite):
                 if inspection_input is None:
                     if result.status_code < 400:
                         messages.success(request, "عملیات ثبت شد.")
+                    elif (
+                        action == "assign"
+                        and isinstance(result.data, dict)
+                        and (active_shipment_id := result.data.get("active_shipment_id"))
+                    ):
+                        messages.warning(
+                            request,
+                            format_html(
+                                '{} <a class="button" href="{}">مشاهدهٔ بار فعال</a>',
+                                result.data["detail"],
+                                reverse("admin:logistics_shipment_change", args=[active_shipment_id]),
+                            ),
+                        )
                     else:
                         messages.error(request, json.dumps(result.data, ensure_ascii=False))
                     return redirect(return_to)

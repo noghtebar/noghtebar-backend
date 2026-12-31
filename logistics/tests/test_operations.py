@@ -268,6 +268,38 @@ class OperationsTests(TestCase):
         self.operator.save(update_fields=["capabilities"])
         self.assertEqual(client.get(shipment_target).status_code, 403)
 
+    def test_admin_assignment_warning_links_to_the_drivers_active_shipment(self):
+        self.prepare()
+        self.assertEqual(self.review().status_code, 200)
+        self.operator.is_staff = True
+        self.operator.save(update_fields=["is_staff"])
+        active = self.shipment(status="in_transit")
+        self.shipment(status="completed")
+        pending_assignment = self.shipment(status="approved")
+        pending_assignment.driver = None
+        pending_assignment.save(update_fields=["driver"])
+        operations = reverse("admin:alamut_operations")
+
+        client = Client()
+        client.force_login(self.operator)
+        response = client.post(
+            operations + f"?section=shipment&record={pending_assignment.pk}",
+            {
+                "action": "assign", "record": pending_assignment.pk,
+                "driver": self.driver.pk, "inspector": self.inspector.pk,
+            },
+            follow=True,
+        )
+
+        details = reverse("admin:logistics_shipment_change", args=[active.pk])
+        self.assertContains(response, "راننده یک سفر فعال دارد.")
+        self.assertContains(
+            response, f'<a class="button" href="{details}">مشاهدهٔ بار فعال</a>', html=True,
+        )
+        self.assertEqual(client.get(details).context["original"], active)
+        pending_assignment.refresh_from_db()
+        self.assertIsNone(pending_assignment.driver_id)
+
     def test_admin_shipment_document_links_to_authenticated_download(self):
         self.operator.is_staff = True
         self.operator.save(update_fields=["is_staff"])

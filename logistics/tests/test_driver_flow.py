@@ -11,7 +11,7 @@ from django.utils import timezone
 from PIL import Image
 
 from logistics.driver_flow import notify_matching_drivers
-from logistics.models import Notification, Shipment, SmsOutbox, User, Vehicle
+from logistics.models import Invoice, Notification, Shipment, SmsOutbox, User, Vehicle
 from logistics.tests.test_api import FreightTests
 
 
@@ -466,6 +466,11 @@ class DriverFlowTests(TestCase):
         self.assertEqual(delivered.data["status"], "delivered")
         self.assertEqual(delivered.data["pod"]["exception_reason"], reason)
         self.assertEqual(delivered.data["pod"]["photo_count"], 0)
+        self.as_role("owner")
+        completed = self.post(f"shipments/{shipment.pk}/transition/", {"status": "completed"})
+        self.assertEqual(completed.status_code, 200, completed.data)
+        self.assertEqual(completed.data["status"], "completed")
+        self.assertEqual(Invoice.objects.get(shipment=shipment).amount, shipment.price)
 
     @override_settings(DEBUG=True, LOCAL_LOGIN_CODES=False, DEMO_ENABLED=True, SMS_USERNAME="", SMS_PASSWORD="")
     def test_nearby_and_phone_login(self):

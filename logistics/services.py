@@ -19,6 +19,7 @@ ACTIVE_TRIP = [
     "near_destination",
     "on_hold",
 ]
+LOADING_INSPECTOR_STATUSES = {"assigned", "en_route_pickup", "arrived_pickup", "loading", "waybill"}
 GPS_STATUSES = ["waybill", "in_transit", "near_destination"]
 
 
@@ -65,7 +66,10 @@ def mark_dossier_seen(reviewer, case):
 
 
 def notify(shipment, title, body="", *, priority=Notification.Priority.ROUTINE):
-    ids = {shipment.owner_id, shipment.driver_id, shipment.inspector_id} - {None}
+    status = (shipment.hold_resume or shipment.status) if shipment.status == "on_hold" else shipment.status
+    ids = {shipment.owner_id, shipment.driver_id}
+    if status in LOADING_INSPECTOR_STATUSES:
+        ids.add(shipment.inspector_id)
     notify_many(
         [
             Notification(
@@ -75,7 +79,7 @@ def notify(shipment, title, body="", *, priority=Notification.Priority.ROUTINE):
                 body=body[:500],
                 priority=priority,
             )
-            for i in ids
+            for i in ids - {None}
         ]
     )
 
@@ -226,13 +230,12 @@ def transition(shipment_id, user, target, note=""):
             and not shipment.inspector_id
         ):
             raise ValidationError("برای بار حساس، تخصیص متصدی الزامی است.")
-        if target in ["in_transit", "completed"]:
-            if target == "completed" and shipment.price is None:
-                raise ValidationError("ابتدا کرایهٔ محموله را تعیین کنید.")
-            stage = "loading" if target == "in_transit" else "delivery"
-            latest = shipment.current_inspections.filter(stage=stage).first()
+        if target == "completed" and shipment.price is None:
+            raise ValidationError("ابتدا کرایهٔ محموله را تعیین کنید.")
+        if target == "in_transit":
+            latest = shipment.current_inspections.first()
             if not latest or not latest.passed:
-                raise ValidationError("تأیید بازرسی این مرحله الزامی است.")
+                raise ValidationError("تأیید بازرسی بارگیری الزامی است.")
         if target == "in_transit" and not waybill_is_ready(shipment):
             raise ValidationError(
                 "شروع حرکت پس از تأیید کد بارنامه و بارگذاری عکس آن مجاز است."
@@ -318,7 +321,7 @@ def issue_waybill(shipment_id, user):
     if not shipment.driver_id:
         raise ValidationError("ابتدا راننده را تخصیص دهید.")
     if shipment.inspector_id or shipment.sensitive or shipment.requires_inspector:
-        latest = shipment.current_inspections.filter(stage="loading").first()
+        latest = shipment.current_inspections.first()
         if not latest or not latest.passed:
             raise ValidationError("تا تأیید بازرسی بارگیری، بارنامه صادر نمی‌شود.")
     shipment.waybill_code = f"{secrets.randbelow(90000) + 10000}"
@@ -576,7 +579,7 @@ def scan_alerts(now=None):
     for shipment in Shipment.objects.filter(
         status="loading", inspector__isnull=False, updated_at__lt=cutoff
     ):
-        if not shipment.current_inspections.filter(stage="loading").exists():
+        if not shipment.current_inspections.exists():
             _open_alert(
                 shipment,
                 "inspector_absent",

@@ -455,11 +455,14 @@ class VehicleAdmin(CapabilityAdmin):
 @admin.register(Inspection)
 class InspectionAdmin(CapabilityAdmin):
     capability = "dispatch"
-    list_display = ("shipment", "stage", "inspector", "created_at", "decision")
+    list_display = ("shipment", "inspector", "created_at", "decision")
     list_select_related = ("shipment", "inspector")
     search_fields = ("shipment__code", "shipment__title")
-    list_filter = ("stage", "decision")
+    list_filter = ("decision",)
     change_form_template = "admin/alamut_record_detail.html"
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).filter(stage="loading")
 
     def render_change_form(self, request, context, **kwargs):
         report = context.get("original")

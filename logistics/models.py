@@ -423,13 +423,15 @@ class Shipment(models.Model):
     @property
     def current_inspections(self):
         # replace_driver records the boundary even when the same driver returns.
-        reports = self.inspections.all()
+        reports = self.inspections.filter(stage="loading")
         if self.driver_chat_started_at:
             reports = reports.filter(created_at__gt=self.driver_chat_started_at)
         return reports
 
     def includes_inspection(self, report):
-        return not self.driver_chat_started_at or report.created_at > self.driver_chat_started_at
+        return report.stage == "loading" and (
+            not self.driver_chat_started_at or report.created_at > self.driver_chat_started_at
+        )
 
     def __str__(self):
         return self.title
@@ -495,7 +497,7 @@ class Inspection(models.Model):
     inspector = models.ForeignKey(User, on_delete=models.PROTECT, verbose_name="متصدی")
     stage = models.CharField(
         max_length=12,
-        choices=[("loading", "بارگیری"), ("delivery", "تحویل")],
+        choices=[("loading", "بارگیری")],
         verbose_name="مرحله",
     )
     packaging_ok = models.BooleanField(verbose_name="بسته‌بندی مناسب")

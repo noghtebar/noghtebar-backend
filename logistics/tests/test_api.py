@@ -1,6 +1,7 @@
 import base64
 import tempfile, shutil
 from datetime import timedelta
+from secrets import token_urlsafe
 from io import BytesIO
 from PIL import Image
 from unittest.mock import patch
@@ -13,6 +14,9 @@ from rest_framework.test import APIClient
 from logistics.models import *
 
 
+TEST_PASSWORD = token_urlsafe(24)
+
+
 @override_settings(ROOT_URLCONF="config.urls")
 class FreightTests(TestCase):
     @classmethod
@@ -21,7 +25,7 @@ class FreightTests(TestCase):
         for i, role in enumerate(["owner", "driver", "operator", "inspector"]):
             cls.users[role] = User.objects.create_user(
                 username=role,
-                password="StrongTest!2026",
+                password=TEST_PASSWORD,
                 role=role,
                 phone=f"0912000000{i}",
                 first_name=role,
@@ -506,14 +510,6 @@ class FreightTests(TestCase):
             self.post(
                 f"shipments/{s.pk}/transition/", {"status": "completed"}
             ).status_code,
-            400,
-        )
-        self.assertEqual(self.inspection(s, "delivery").status_code, 201)
-        self.as_role("owner")
-        self.assertEqual(
-            self.post(
-                f"shipments/{s.pk}/transition/", {"status": "completed"}
-            ).status_code,
             200,
         )
         invoice = Invoice.objects.get(shipment=s)
@@ -715,14 +711,14 @@ class FreightTests(TestCase):
         self.assertEqual(
             self.post(
                 "auth/password/",
-                {"old_password": "bad", "new_password": "StrongNew!2026"},
+                {"old_password": "bad", "new_password": token_urlsafe(24)},
             ).status_code,
             400,
         )
         self.assertEqual(
             self.post(
                 "auth/password/",
-                {"old_password": "StrongTest!2026", "new_password": "123"},
+                {"old_password": TEST_PASSWORD, "new_password": "123"},
             ).status_code,
             400,
         )
@@ -1123,14 +1119,14 @@ class AuthTests(TestCase):
         cache.clear()
         self.user = User.objects.create_user(
             username="test-staff",
-            password="StrongTest!2026",
+            password=TEST_PASSWORD,
             role="operator",
             phone="09120000000",
         )
         self.client = APIClient(enforce_csrf_checks=True)
 
     def login(self, **kwargs):
-        if kwargs.get("password", "StrongTest!2026") == "StrongTest!2026" and "role" not in kwargs:
+        if kwargs.get("password", TEST_PASSWORD) == TEST_PASSWORD and "role" not in kwargs:
             with patch("logistics.sms.send_pattern_sms", return_value={"sent": True}) as send:
                 token = self.client.get("/api/auth/csrf/").data["csrfToken"]
                 started = self.client.post(
@@ -1142,7 +1138,7 @@ class AuthTests(TestCase):
         token = self.client.get("/api/auth/csrf/").data["csrfToken"]
         return self.client.post(
             "/api/auth/login/",
-            {"username": "test-staff", "password": "StrongTest!2026", **kwargs},
+            {"username": "test-staff", "password": TEST_PASSWORD, **kwargs},
             format="json",
             HTTP_X_CSRFTOKEN=token,
         )
@@ -1151,7 +1147,7 @@ class AuthTests(TestCase):
         self.assertEqual(
             self.client.post(
                 "/api/auth/login/",
-                {"username": "test-staff", "password": "StrongTest!2026"},
+                {"username": "test-staff", "password": TEST_PASSWORD},
             ).status_code,
             403,
         )
@@ -1435,11 +1431,11 @@ class PhoneEntryTests(TestCase):
         send.assert_not_called()
 
     def test_legacy_customer_password_does_not_log_in(self):
-        user = User.objects.create_user(username="old-owner", phone="09120000984", password="StrongTest!2026")
+        user = User.objects.create_user(username="old-owner", phone="09120000984", password=TEST_PASSWORD)
         token = self.client.get("/api/auth/csrf/").data["csrfToken"]
         response = self.client.post(
             "/api/auth/login/",
-            {"username": user.username, "password": "StrongTest!2026"},
+            {"username": user.username, "password": TEST_PASSWORD},
             format="json",
             HTTP_X_CSRFTOKEN=token,
         )

@@ -180,7 +180,7 @@ def issue_waybill(user, shipment_id):
         raise ValidationError("بارنامه بعد از رسیدن راننده به بارگیری صادر می‌شود.")
     if not shipment.driver_id:
         raise ValidationError("ابتدا راننده را تخصیص دهید.")
-    latest = shipment.current_inspections.filter(stage="loading").first()
+    latest = shipment.current_inspections.first()
     if not latest or not latest.passed:
         raise ValidationError("ابتدا بازرسی بارگیری باید تأیید شود.")
     code = f"{secrets.randbelow(10000):04d}"
@@ -331,13 +331,6 @@ def complete_delivery(user, shipment_id, code="", reason=""):
         proof.exception_reason = reason[:500]
         proof.save(update_fields=["exception_reason"])
         note = "تحویل بدون کد، با دلیل: " + reason[:180]
-        if shipment.inspector_id:
-            notify_one(
-                user_id=shipment.inspector_id,
-                shipment=shipment,
-                title="تحویل بدون کد ثبت شد",
-                body=reason[:180],
-            )
         notify_one(
             user=shipment.owner,
             shipment=shipment,

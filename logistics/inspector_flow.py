@@ -13,7 +13,7 @@ from .driver_flow import expire_phone_codes
 from .input_validation import MOBILE_ERROR, PERSONAL_NAME_ERROR, mobile_ok, normalize_phone, personal_name_ok
 from .realtime import notify_one
 from .models import AuditLog, Inspection, InspectionPhoto, InspectorAccount, Shipment, User
-from .services import audit, event
+from .services import LOADING_INSPECTOR_STATUSES, audit, event
 
 CHECKLIST = [
     {"key": "vehicle_present", "label": "خودرو در محل بارگیری حاضر است"},
@@ -31,17 +31,6 @@ PHOTO_KINDS = {
     "cargo",
     "other",
 }
-OPEN_STATUSES = [
-    "assigned",
-    "en_route_pickup",
-    "arrived_pickup",
-    "loading",
-    "waybill",
-    "in_transit",
-    "near_destination",
-    "on_hold",
-    "delivered",
-]
 CLOSED = {"completed", "cancelled"}
 DETAIL_FIELDS = (
     ("seal_number", "شماره پلمب"),
@@ -57,10 +46,7 @@ DETAIL_FIELDS = (
     ("vehicle_ok", "آمادگی و سلامت خودرو"),
     ("discrepancies", "مغایرت‌ها"),
 )
-INSPECTION_STATUSES = {
-    "loading": {"loading", "arrived_pickup", "waybill", "on_hold"},
-    "delivery": {"near_destination", "delivered", "on_hold"},
-}
+LOADING_INSPECTION_STATUSES = {"loading", "arrived_pickup", "waybill", "on_hold"}
 
 
 def merge_checklist(saved):
@@ -117,7 +103,7 @@ def inspection_status(shipment):
 def can_review_inspection(report, shipment, operator_decided):
     return (
         shipment.includes_inspection(report)
-        and inspection_status(shipment) in INSPECTION_STATUSES.get(report.stage, ())
+        and inspection_status(shipment) in LOADING_INSPECTION_STATUSES
         and (report.decision == "pending" or not operator_decided)
     )
 
@@ -133,7 +119,7 @@ def can_assign_inspector(shipment):
     return (
         shipment.driver_id is not None
         and shipment.inspector_id is None
-        and shipment.status in OPEN_STATUSES
+        and inspection_status(shipment) in LOADING_INSPECTOR_STATUSES
     )
 
 
@@ -148,7 +134,7 @@ def assign_inspector(user, shipment_id, inspector_id):
     if inspector is None:
         raise ValidationError("متصدی فعال انتخاب کنید.")
     shipment = Shipment.objects.select_for_update().get(pk=shipment_id)
-    if shipment.inspector_id == inspector.pk and shipment.status in OPEN_STATUSES:
+    if shipment.inspector_id == inspector.pk and inspection_status(shipment) in LOADING_INSPECTOR_STATUSES:
         return shipment
     if not can_assign_inspector(shipment):
         raise ValidationError("تخصیص متصدی برای این محموله امکان‌پذیر نیست.")
@@ -164,16 +150,16 @@ def assign_inspector(user, shipment_id, inspector_id):
     return shipment
 
 
-def _open_inspection(shipment, user, stage):
+def _open_inspection(shipment, user):
     report = (
-        shipment.current_inspections.filter(stage=stage, decision="pending").order_by("-id").first()
+        shipment.current_inspections.filter(decision="pending").order_by("-id").first()
     )
     if report:
         return report
     return Inspection.objects.create(
         shipment=shipment,
         inspector=user,
-        stage=stage,
+        stage="loading",
         packaging_ok=False,
         weight_ok=False,
         vehicle_ok=False,
@@ -208,14 +194,12 @@ def save_inspection_photo(user, shipment_id, uploaded, kind, photo_id=None):
     uploaded = validate_upload(uploaded)
     if uploaded.size > 5 * 1024 * 1024:
         raise ValidationError("حجم عکس بازرسی بیشتر از ۵ مگابایت است.")
-    status = inspection_status(shipment)
-    stage = "delivery" if status in ("near_destination", "delivered") else "loading"
-    if status not in INSPECTION_STATUSES[stage]:
+    if inspection_status(shipment) not in LOADING_INSPECTION_STATUSES:
         raise ValidationError("وضعیت بار با مرحله بازرسی مطابقت ندارد.")
-    latest = shipment.current_inspections.filter(stage=stage).order_by("-id").first()
+    latest = shipment.current_inspections.order_by("-id").first()
     if latest and latest.passed:
         raise ValidationError("این گزارش قبلاً تأیید شده است.")
-    report = _open_inspection(shipment, user, stage)
+    report = _open_inspection(shipment, user)
     if inspection_was_submitted(report):
         raise ValidationError("گزارش برای تصمیم اپراتور ارسال شده است.")
     if photo_id is None:
@@ -233,21 +217,17 @@ def save_inspection_photo(user, shipment_id, uploaded, kind, photo_id=None):
 @transaction.atomic
 def save_inspection_report(user, shipment_id, payload):
     shipment = _inspector_shipment(user, shipment_id)
-    status = inspection_status(shipment)
-    stage = payload.get("stage") or (
-        "delivery" if status in ("near_destination", "delivered") else "loading"
-    )
-    if stage not in ("loading", "delivery"):
-        raise ValidationError("مرحله بازرسی معتبر نیست.")
-    if status not in INSPECTION_STATUSES[stage]:
+    if payload.get("stage") not in (None, "", "loading"):
+        raise ValidationError("فقط بازرسی بارگیری ثبت می‌شود.")
+    if inspection_status(shipment) not in LOADING_INSPECTION_STATUSES:
         raise ValidationError("وضعیت بار با مرحله بازرسی مطابقت ندارد.")
     finalize = payload.get("finalize") in [True, "true", "1", 1]
-    latest = shipment.current_inspections.filter(stage=stage).order_by("-id").first()
+    latest = shipment.current_inspections.order_by("-id").first()
     if latest and latest.passed:
         if finalize:
             return latest
         raise ValidationError("این گزارش قبلاً تأیید شده است.")
-    report = _open_inspection(shipment, user, stage)
+    report = _open_inspection(shipment, user)
     submitted = inspection_was_submitted(report)
     original = model_to_dict(report) if submitted else None
     previous_rows = {
@@ -361,7 +341,7 @@ def decide_inspection(user, inspection_id, decision, note, item_reviews=None):
     if (
         not can_review_inspection(report, shipment, decided)
         or (report.decision == "pending" and not inspection_was_submitted(report))
-        or shipment.current_inspections.filter(stage=report.stage, pk__gt=report.pk).exists()
+        or shipment.current_inspections.filter(pk__gt=report.pk).exists()
     ):
         raise ValidationError("این گزارش دیگر در مرحلهٔ بررسی اپراتور نیست.")
     if item_reviews is not None:

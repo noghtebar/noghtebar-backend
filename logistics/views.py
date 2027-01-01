@@ -563,15 +563,10 @@ class ShipmentViewSet(viewsets.ModelViewSet):
         serializer = InspectionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        allowed = (
-            ["loading", "arrived_pickup"]
-            if data["stage"] == "loading"
-            else ["delivered", "near_destination"]
-        )
-        if inspection_status(shipment) not in allowed:
+        if inspection_status(shipment) not in {"loading", "arrived_pickup"}:
             raise ValidationError("وضعیت بار با مرحله بازرسی مطابقت ندارد.")
         # A legacy form must not supersede a report being reviewed in operations.
-        latest = shipment.current_inspections.filter(stage=data["stage"]).order_by("-id").first()
+        latest = shipment.current_inspections.order_by("-id").first()
         if latest and (latest.decision == "pending" or latest.decision_note):
             raise ValidationError("از فرم گزارش بازرسی این مرحله استفاده کنید.")
         passed = all(data[key] for key in ["packaging_ok", "weight_ok", "vehicle_ok"])
@@ -1947,7 +1942,9 @@ def delivery_photo_download(request, pk):
 @extend_schema(responses=OpenApiTypes.BINARY)
 @api_view(["GET"])
 def inspection_photo_download(request, pk):
-    photo = get_object_or_404(InspectionPhoto.objects.select_related("inspection__shipment"), pk=pk)
+    photo = get_object_or_404(
+        InspectionPhoto.objects.select_related("inspection__shipment"), pk=pk, inspection__stage="loading",
+    )
     shipment = photo.inspection.shipment
     user = request.user
     allowed = user.role == "operator" or (

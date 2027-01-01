@@ -7,6 +7,10 @@ from django.utils import timezone
 from logistics.models import *
 
 
+def demo_phone(role, slot):
+    return os.getenv(f"DEMO_{role.upper()}_PHONE", f"09{slot:09d}")
+
+
 class Command(BaseCommand):
     help = "Create idempotent fictional demo data; requires DEMO_ENABLED=1."
 
@@ -16,13 +20,13 @@ class Command(BaseCommand):
             raise CommandError(
                 "Demo seeding is disabled. Set DEMO_ENABLED=1 only in a development environment."
             )
-        password = os.getenv("DEMO_PASSWORD", "AlamutDemo!2026")
+        password = os.getenv("DEMO_PASSWORD")
         users = {}
         specs = [
-            ("owner", "آرمان", "رضایی", "09120000001", "صنایع پارس (نمونه)"),
-            ("driver", "مهدی", "احمدی", "09120000002", ""),
-            ("operator", "سارا", "محمدی", "09120000003", "نقطه بار"),
-            ("inspector", "علی", "کریمی", "09120000004", "نقطه بار"),
+            ("owner", "آرمان", "رضایی", demo_phone("owner", 1), "صنایع پارس (نمونه)"),
+            ("driver", "مهدی", "احمدی", demo_phone("driver", 2), ""),
+            ("operator", "سارا", "محمدی", demo_phone("operator", 3), "نقطه بار"),
+            ("inspector", "علی", "کریمی", demo_phone("inspector", 4), "نقطه بار"),
         ]
         for role, first, last, phone, company in specs:
             user, created = User.objects.get_or_create(
@@ -42,8 +46,8 @@ class Command(BaseCommand):
             users[role] = user
         owner = users["owner"]
         if not owner.national_id:
-            owner.national_id = "1234567891"
-            owner.postal_code = "1419733111"
+            owner.national_id = os.getenv("DEMO_OWNER_NATIONAL_ID", "")
+            owner.postal_code = os.getenv("DEMO_OWNER_POSTAL_CODE", "")
             owner.save(update_fields=["national_id", "postal_code"])
         OwnerIdentity.objects.get_or_create(
             user=owner,
@@ -64,7 +68,7 @@ class Command(BaseCommand):
                 "role": "driver",
                 "first_name": "حسین",
                 "last_name": "نوری",
-                "phone": "09120000005",
+                "phone": demo_phone("driver2", 5),
                 "verified": True,
             },
         )
@@ -171,7 +175,7 @@ class Command(BaseCommand):
                     "destination_address": destination
                     + "، مرکز توزیع، درب شماره ۲ (نشانی نمونه)",
                     "recipient_name": "گیرنده آزمایشی",
-                    "recipient_phone": "09120000006",
+                    "recipient_phone": demo_phone("recipient", 6),
                     "weight": weight,
                     "vehicle_type": kind,
                     "cargo_value": 200000000,
@@ -226,16 +230,6 @@ class Command(BaseCommand):
                     passed=True,
                 )
             if state == "completed":
-                Inspection.objects.create(
-                    shipment=shipment,
-                    inspector=users["inspector"],
-                    stage="delivery",
-                    packaging_ok=True,
-                    weight_ok=True,
-                    vehicle_ok=True,
-                    seal_number="DEMO-SEAL-" + str(i + 1),
-                    passed=True,
-                )
                 Invoice.objects.create(
                     shipment=shipment,
                     amount=price,

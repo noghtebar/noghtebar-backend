@@ -2,7 +2,7 @@ import base64
 from datetime import timedelta
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
-from logistics.models import Inspection, LocationPing, OperationalAlert, Shipment
+from logistics.models import LocationPing, OperationalAlert, Shipment
 from logistics.services import penalty_amount
 from logistics.tests.test_api import FreightTests
 
@@ -108,16 +108,6 @@ class NodeOperatorFeaturesTests(FreightTests):
             content_type="image/png",
         )
         s.save(update_fields=["waybill_photo"])
-        Inspection.objects.create(
-            shipment=s,
-            inspector=self.users["inspector"],
-            stage="delivery",
-            packaging_ok=True,
-            weight_ok=True,
-            vehicle_ok=True,
-            seal_number="SEAL",
-            passed=True,
-        )
         self.as_role("driver")
         moved = self.post(f"shipments/{s.pk}/transition/", {"status": "delivered"})
         self.assertEqual(moved.status_code, 200)

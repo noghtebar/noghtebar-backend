@@ -58,7 +58,7 @@ OPERATION_MODELS = {
     "ticket": (Ticket, None),
 }
 OPERATION_ACTIONS = {
-    "shipment": {"transition", "assign", "assign_inspector", "replace", "inspection_decision", "waybill_issue", "waybill_photo", "operator_price"},
+    "shipment": {"transition", "assign", "assign_inspector", "replace", "inspection_decision", "waybill_issue", "waybill_photo", "operator_price", "resume"},
     "incident": {"resolve"},
     "invoice": {"payment"},
     "lead": {"activity"},
@@ -430,6 +430,7 @@ class AlamutAdminSite(admin.AdminSite):
                     "assign_inspector": f"/api/shipments/{identifier}/assign-inspector/",
                     "operator_price": f"/api/shipments/{identifier}/operator-price/",
                     "replace": f"/api/shipments/{identifier}/replace/",
+                    "resume": f"/api/shipments/{identifier}/resume/",
                     "payment": f"/api/invoices/{identifier}/payments/",
                     "reply": f"/api/tickets/{identifier}/reply/",
                     "close": f"/api/tickets/{identifier}/close/",
@@ -544,7 +545,7 @@ class AlamutAdminSite(admin.AdminSite):
                     from .driver_flow import reveal_code
 
                     waybill = getattr(shipment, "waybill", None)
-                    loading_report = shipment.current_inspections.filter(stage="loading").first()
+                    loading_report = shipment.current_inspections.first()
                     shipment.can_issue_waybill = (
                         shipment.status in ("arrived_pickup", "loading", "waybill")
                         and shipment.driver_id and loading_report and loading_report.passed

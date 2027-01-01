@@ -157,32 +157,28 @@ class InspectorAndCrossPanelTests(FreightTests):
         self.assertEqual(self.post(path + "resume/", {}).data["status"], "near_destination")
 
     @override_settings(MULTI_APP=False, SECURE_SSL_REDIRECT=False)
-    def test_delivery_hold_cannot_be_released_by_a_loading_report(self):
-        inspector = self.users["inspector"]
+    def test_admin_resumes_an_operational_hold_at_destination_without_inspection(self):
         shipment = self.shipment(
             status="on_hold", hold_resume="near_destination",
-            driver=self.users["driver"], inspector=inspector,
+            driver=self.users["driver"], inspector=self.users["inspector"],
         )
-        loading = Inspection.objects.create(
-            shipment=shipment, inspector=inspector, stage="loading",
-            packaging_ok=True, weight_ok=True, vehicle_ok=True, passed=True, decision="approved",
+        historical = Inspection.objects.create(
+            shipment=shipment, inspector=self.users["inspector"], stage="delivery",
+            packaging_ok=True, weight_ok=True, vehicle_ok=True, decision="stopped",
         )
-        self.as_role("operator")
-        stale = self.post(f"inspections/{loading.pk}/decision/", {
-            "decision": "approved", "note": "این گزارش مربوط به بارگیری است",
-        })
-        self.assertEqual(stale.status_code, 400, stale.data)
-        shipment.refresh_from_db()
-        self.assertEqual(shipment.status, "on_hold")
-
+        path = f"shipments/{shipment.pk}/"
         self.as_role("inspector")
-        endpoint = f"shipments/{shipment.pk}/"
-        uploaded = self.client.post("/api/" + endpoint + "inspection-photos/", {"file": png(), "kind": "cargo"})
-        self.assertEqual(uploaded.status_code, 200, uploaded.data)
-        self.assertEqual(uploaded.data["stage"], "delivery")
-        submitted = self.post(endpoint + "inspection-report/", {"finalize": True})
-        self.assertEqual(submitted.status_code, 200, submitted.data)
-        self.assertEqual(submitted.data["stage"], "delivery")
+        self.assertEqual(self.inspection(shipment, "delivery").status_code, 400)
+        self.assertEqual(self.post(path + "inspection-report/", {"stage": "delivery"}).status_code, 400)
+        self.assertEqual(self.post(path + "inspection-report/", {"finalize": True}).status_code, 400)
+        self.assertEqual(self.client.post(
+            "/api/" + path + "inspection-photos/", {"file": png(), "kind": "cargo"},
+        ).status_code, 400)
+        self.as_role("operator")
+        self.assertEqual(self.post(f"inspections/{historical.pk}/decision/", {
+            "decision": "approved", "note": "این گزارش قدیمی است",
+        }).status_code, 400)
+        self.assertEqual(self.client.get("/api/" + path).data["inspections"], [])
 
         operator = self.users["operator"]
         operator.is_staff = True
@@ -190,14 +186,49 @@ class InspectorAndCrossPanelTests(FreightTests):
         admin = Client()
         admin.force_login(operator)
         url = reverse("admin:alamut_operations") + f"?section=shipment&record={shipment.pk}"
-        self.assertContains(admin.get(url), f'<input type="hidden" name="inspection" value="{submitted.data["id"]}">', html=True)
-        self.assertNotContains(admin.get(url), f'<input type="hidden" name="inspection" value="{loading.pk}">', html=True)
+        page = admin.get(url)
+        self.assertNotContains(page, f'<input type="hidden" name="inspection" value="{historical.pk}">', html=True)
+        self.assertContains(page, 'name="action" value="resume"')
         self.assertEqual(admin.post(url, {
-            "record": shipment.pk, "action": "inspection_decision", "inspection": submitted.data["id"],
-            "decision": "approved", "note": "گزارش بازرسی تحویل بررسی شد",
+            "record": shipment.pk, "action": "resume",
         }).status_code, 302)
         shipment.refresh_from_db()
         self.assertEqual(shipment.status, "near_destination")
+        self.assertFalse(shipment.hold_resume)
+
+    def test_migration_releases_only_holds_from_retired_destination_inspections(self):
+        from importlib import import_module
+
+        from django.apps import apps
+        from django.db import connection
+
+        from logistics.models import ShipmentEvent
+
+        migration = import_module("logistics.migrations.0033_remove_destination_inspection")
+        inspection_hold = self.shipment(status="on_hold", hold_resume="delivered")
+        operational_hold = self.shipment(status="on_hold", hold_resume="near_destination")
+        for shipment, notes in (
+            (inspection_hold, ["توقف به‌خاطر مغایرت: بسته‌بندی"]),
+            (operational_hold, ["توقف به‌خاطر مغایرت: بسته‌بندی", "توقف موقت اپراتور"]),
+        ):
+            Inspection.objects.create(
+                shipment=shipment, inspector=self.users["inspector"], stage="delivery",
+                packaging_ok=False, weight_ok=True, vehicle_ok=True, decision="stopped",
+            )
+            for note in notes:
+                ShipmentEvent.objects.create(
+                    shipment=shipment, actor=self.users["operator"], status="on_hold", note=note,
+                )
+
+        migration.remove_destination_inspection(apps, connection.schema_editor(atomic=False))
+
+        inspection_hold.refresh_from_db()
+        operational_hold.refresh_from_db()
+        self.assertEqual((inspection_hold.status, inspection_hold.hold_resume), ("delivered", ""))
+        self.assertEqual(
+            (operational_hold.status, operational_hold.hold_resume), ("on_hold", "near_destination"),
+        )
+        self.assertEqual(Inspection.objects.filter(stage="delivery").count(), 2)
 
     @override_settings(MULTI_APP=False, SECURE_SSL_REDIRECT=False)
     def test_operator_assigns_inspector_and_approves_report_after_driver_accepts(self):

@@ -38,6 +38,14 @@
     </form>
   {% endif %}
 {% endif %}
+{% if item.status == "on_hold" and item.hold_resume == "near_destination" or item.status == "on_hold" and item.hold_resume == "delivered" %}
+<form method="post" class="ops-form">
+  {% csrf_token %}
+  <input type="hidden" name="record" value="{{ item.pk }}">
+  <input type="hidden" name="action" value="resume">
+  <button>رفع توقف محموله</button>
+</form>
+{% endif %}
 {% if item.operation_statuses %}<form method="post" class="ops-form">{% csrf_token %}<input type="hidden" name="record" value="{{ item.id }}"><input type="hidden" name="action" value="transition"><label>مرحله <select name="status">{% for value, label in item.operation_statuses %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select></label><label>یادداشت <input name="note" maxlength="1000"></label><button>ثبت مرحله</button></form>{% endif %}
 {% if item.status == 'approved' %}
 <h4>پیشنهادهای کرایه</h4>

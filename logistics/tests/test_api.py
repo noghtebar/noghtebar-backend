@@ -101,7 +101,9 @@ class FreightTests(TestCase):
         self.assertTrue(Notification.objects.filter(shipment=s, user=s.owner).exists())
 
     def test_draft_photos_bind_to_their_owner_and_purpose(self):
-        image = b"\x89PNG\r\n\x1a\n" + b"image"
+        output = BytesIO()
+        Image.new("RGB", (2, 2), "white").save(output, format="PNG")
+        image = output.getvalue()
 
         def upload(path, name):
             return self.client.post(path, {"file": SimpleUploadedFile(name, image)}, format="multipart")
@@ -110,7 +112,11 @@ class FreightTests(TestCase):
         staged = upload(base, "draft.png")
         self.assertEqual(staged.status_code, 201, staged.data)
         token = staged.data["id"]
+        preview = self.client.get(staged.data["preview_url"])
+        self.assertEqual(preview["Content-Type"], "image/png")
+        self.assertEqual(preview.content, image)
         self.client.force_authenticate(self.other)
+        self.assertEqual(self.client.get(staged.data["preview_url"]).status_code, 404)
         self.assertEqual(upload(f"{base}{token}/", "other.png").status_code, 404)
         self.as_role("owner")
         replaced = upload(f"{base}{token}/", "replacement.png")
@@ -200,7 +206,7 @@ class FreightTests(TestCase):
         ]:
             self.assertEqual(self.post("shipments/", data).status_code, 400)
 
-    def test_owner_can_register_without_a_fare_and_accept_operator_price(self):
+    def test_owner_can_register_without_a_fare_and_driver_can_accept_directly(self):
         data = self.payload()
         del data["price"]
         response = self.post("shipments/", data)
@@ -209,14 +215,15 @@ class FreightTests(TestCase):
         shipment_id = response.data["id"]
 
         self.as_role("operator")
-        proposed = self.post(f"shipments/{shipment_id}/operator-price/", {"amount": 18000})
-        self.assertEqual(proposed.status_code, 200, proposed.data)
-        self.assertIsNone(proposed.data["price"])
+        approval = self.post(f"shipments/{shipment_id}/transition/", {"status": "approved"})
+        self.assertEqual(approval.status_code, 200, approval.data)
 
-        self.as_role("owner")
-        accepted = self.post(f"shipments/{shipment_id}/price-response/", {"accept": True})
+        self.as_role("driver")
+        accepted = self.post(f"shipments/{shipment_id}/accept/", {})
         self.assertEqual(accepted.status_code, 200, accepted.data)
-        self.assertEqual(accepted.data["price"], 18000)
+        self.assertEqual(accepted.data["driver"], self.users["driver"].pk)
+        self.assertEqual(accepted.data["status"], "assigned")
+        self.assertIsNone(accepted.data["price"])
 
     def test_past_pickup_rejected(self):
         self.assertEqual(
@@ -374,24 +381,45 @@ class FreightTests(TestCase):
             403,
         )
 
-    def test_offer_unique_and_private(self):
-        s = self.shipment(status="approved")
-        self.as_role("driver")
-        url = f"shipments/{s.pk}/offer/"
-        self.assertEqual(self.post(url, {"amount": 9000000}).status_code, 201)
-        self.assertEqual(self.post(url, {"amount": 9000000}).status_code, 400)
-        self.assertEqual(self.assign(s).status_code, 200)
-        s.refresh_from_db()
-        self.assertEqual(s.price, 9000000)
+    def test_assignment_without_fare_ignores_archived_offer(self):
+        shipment = self.shipment(status="approved", price=None)
+        old_offer = Offer.objects.create(shipment=shipment, driver=self.users["driver"], amount=9000000)
+        response = self.assign(shipment)
+        self.assertEqual(response.status_code, 200, response.data)
+        shipment.refresh_from_db()
+        self.assertEqual(shipment.status, "assigned")
+        self.assertIsNone(shipment.price)
+        self.assertTrue(Offer.objects.filter(pk=old_offer.pk).exists())
 
-    def test_unverified_driver_cannot_offer(self):
-        self.users["driver"].verified = False
-        self.users["driver"].save()
-        self.as_role("driver")
-        s = self.shipment(status="approved")
-        self.assertEqual(
-            self.post(f"shipments/{s.pk}/offer/", {"amount": 5000}).status_code, 403
+    def test_fare_negotiation_endpoints_are_removed(self):
+        shipment = self.shipment(status="approved", operator_price=2500000, price_status="proposed")
+        actions = [
+            ("driver", "offer", {"amount": 9000000}),
+            ("operator", "operator-price", {"amount": 2500000}),
+            ("owner", "price-response", {"accept": True}),
+        ]
+        for role, action, data in actions:
+            self.as_role(role)
+            self.assertEqual(self.post(f"shipments/{shipment.pk}/{action}/", data).status_code, 404)
+        response = self.client.get(f"/api/shipments/{shipment.pk}/")
+        for field in ("offers", "operator_price", "price_status"):
+            self.assertNotIn(field, response.data)
+        shipment.refresh_from_db()
+        self.assertEqual(shipment.price, 10000000)
+
+    def test_completion_without_fare_creates_no_invoice(self):
+        shipment = self.shipment(
+            status="delivered", price=None,
+            driver=self.users["driver"], inspector=self.users["inspector"],
         )
+        inspected = self.inspection(shipment, "delivery")
+        self.assertEqual(inspected.status_code, 201, inspected.data)
+        self.as_role("owner")
+        completed = self.post(f"shipments/{shipment.pk}/transition/", {"status": "completed"})
+        self.assertEqual(completed.status_code, 200, completed.data)
+        self.assertEqual(completed.data["status"], "completed")
+        self.assertIsNone(completed.data["price"])
+        self.assertFalse(Invoice.objects.filter(shipment=shipment).exists())
 
     def test_driver_cannot_cancel_market_cargo(self):
         s = self.shipment(status="approved")
@@ -909,7 +937,7 @@ class FreightTests(TestCase):
         self.assertEqual(me.data["national_id"], "1000000001")
 
     @override_settings(MEDIA_ROOT=tempfile.gettempdir() + "/alamut-tests-media")
-    def test_owner_panel_map_chat_price_hold_and_kyc(self):
+    def test_owner_panel_map_chat_hold_and_kyc(self):
         created = self.post(
             "shipments/",
             self.payload(pickup_window="08-12,16-20", destination_address=""),
@@ -937,21 +965,12 @@ class FreightTests(TestCase):
             (403, 404),
         )
         self.as_role("operator")
-        priced = self.post(
-            f"shipments/{shipment_id}/operator-price/", {"amount": 2500000}
-        )
-        self.assertEqual(priced.status_code, 200, priced.data)
         held = self.post(f"shipments/{shipment_id}/hold/", {})
         self.assertEqual(held.status_code, 200, held.data)
         self.assertEqual(held.data["status"], "on_hold")
         resumed = self.post(f"shipments/{shipment_id}/resume/", {})
         self.assertEqual(resumed.data["status"], "pending")
         self.as_role("owner")
-        accepted = self.post(
-            f"shipments/{shipment_id}/price-response/", {"accept": True}
-        )
-        self.assertEqual(accepted.status_code, 200, accepted.data)
-        self.assertEqual(accepted.data["price"], 2500000)
         self.users["owner"].national_id = ""
         self.users["owner"].save(update_fields=["national_id"])
         self.assertEqual(

@@ -25,27 +25,8 @@
 <p>{{ item.origin }} ← {{ item.destination }} · <span class="alamut-status" data-status="{{ item.status }}"{% if selected %} data-live-shipment-status aria-live="polite"{% endif %}>{{ item|shipment_status_label }}</span></p>
 <p>صاحب بار {{ item.owner }} · زمان ثبت {{ item.created_at|jalali_time }} · تاریخ بارگیری {{ item.pickup_date|jalali_time }}</p>
 <p>راننده {{ item.driver|default:'تخصیص نیافته' }} · متصدی {{ item.inspector|default:'تخصیص نیافته' }}</p>
-{% if item.price is None and item.status == 'pending' or item.price is None and item.status == 'approved' %}
-  {% if item.price_status == 'proposed' %}
-    <p>پیشنهاد کرایهٔ {{ item.operator_price|persian_amount }} تومان در انتظار تأیید صاحب بار است.</p>
-  {% else %}
-    <form method="post" class="ops-form">
-      {% csrf_token %}
-      <input type="hidden" name="record" value="{{ item.pk }}">
-      <input type="hidden" name="action" value="operator_price">
-      <label>کرایهٔ پیشنهادی اپراتور (تومان) <input name="amount" type="number" min="1000" required></label>
-      <button>ارسال پیشنهاد به صاحب بار</button>
-    </form>
-  {% endif %}
-{% endif %}
 {% if item.operation_statuses %}<form method="post" class="ops-form">{% csrf_token %}<input type="hidden" name="record" value="{{ item.id }}"><input type="hidden" name="action" value="transition"><label>مرحله <select name="status">{% for value, label in item.operation_statuses %}<option value="{{ value }}">{{ label }}</option>{% endfor %}</select></label><label>یادداشت <input name="note" maxlength="1000"></label><button>ثبت مرحله</button></form>{% endif %}
 {% if item.status == 'approved' %}
-<h4>پیشنهادهای کرایه</h4>
-<ul>{% for offer in item.offers.all %}
-  <li>{{ offer.driver }} · {{ offer.amount|persian_amount }} تومان{% if offer.note %} · {{ offer.note }}{% endif %}</li>
-{% empty %}
-  <li>هنوز پیشنهادی ثبت نشده است. {% if item.price is None %}کرایه تعیین نشده است.{% else %}کرایهٔ درخواست {{ item.price|persian_amount }} تومان است.{% endif %}</li>
-{% endfor %}</ul>
 <form method="post" class="ops-form">
   {% csrf_token %}
   <input type="hidden" name="record" value="{{ item.id }}">
@@ -86,7 +67,7 @@
       {% csrf_token %}
       <input type="hidden" name="record" value="{{ item.pk }}">
       <input type="hidden" name="action" value="waybill_photo">
-      <label>تصویر یا فایل بارنامه <input type="file" name="file" accept=".pdf,.jpg,.jpeg,.png" required></label>
+      <label>تصویر یا فایل بارنامه <input type="file" name="file" accept="{% image_upload_accept %},.pdf,application/pdf" required></label>
       <button>بارگذاری بارنامه</button>
     </form>
   {% elif item.waybill.sms_sent_at %}

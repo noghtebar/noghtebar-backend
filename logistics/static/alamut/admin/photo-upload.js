@@ -17,6 +17,11 @@
         picker.addEventListener("change", async () => {
             const file = picker.files[0];
             if (!file) return;
+            if (file.size > Number(picker.dataset.maxBytes)) {
+                status.textContent = "حجم هر تصویر حداکثر ۲۰ مگابایت است.";
+                picker.value = "";
+                return;
+            }
             const body = new FormData();
             body.set("file", file);
             picker.disabled = true;
@@ -33,11 +38,15 @@
                 if (token.value && response.status === 404) {
                     response = await fetch(form.dataset.draftPhotoForm, request);
                 }
-                if (!response.ok) throw new Error("بارگذاری انجام نشد. تصویر را دوباره انتخاب کنید.");
-                token.value = (await response.json()).id;
+                const result = await response.json().catch(() => null);
+                if (!response.ok || !result?.id) {
+                    const detail = Array.isArray(result) ? result[0] : result?.detail;
+                    throw new Error(detail || "بارگذاری انجام نشد. تصویر را دوباره انتخاب کنید.");
+                }
+                token.value = result.id;
                 status.textContent = "تصویر بارگذاری شد. برای جایگزینی، تصویر دیگری انتخاب کنید.";
-                if (preview.src) URL.revokeObjectURL(preview.src);
-                preview.src = URL.createObjectURL(file);
+                if (preview.src.startsWith("blob:")) URL.revokeObjectURL(preview.src);
+                preview.src = result.preview_url || URL.createObjectURL(file);
                 preview.hidden = false;
             } catch (error) {
                 status.textContent = error.message || "بارگذاری تصویر انجام نشد.";

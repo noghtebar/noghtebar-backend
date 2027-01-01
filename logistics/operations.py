@@ -1,8 +1,6 @@
 """Driver onboarding, customer relations, operational monitoring and bookkeeping."""
 
 from datetime import timedelta
-from io import BytesIO
-from PIL import Image, UnidentifiedImageError
 from django.db import transaction
 from django.db.models import Sum, Q, Count, OuterRef, Subquery
 from django.http import FileResponse
@@ -22,6 +20,7 @@ from .input_validation import LICENSE_NUMBER_ERROR, NATIONAL_ID_ERROR, digits_ok
 from .serializers import LocalizedInputSerializer
 from .services import DOSSIER_LOCKED_MESSAGE, audit, dossier_locked, mark_dossier_seen, notify, versioned_file_url
 from .permissions import RolePermission
+from .uploads import image_content_type, validate_document_upload, validate_image_upload
 
 LICENSE_CREDENTIALS = {"license", "license_selfie"}
 BASE_CREDENTIALS = {"license", "vehicle_card", "insurance"}
@@ -49,55 +48,6 @@ def missing_credentials(kinds, profile):
 class OperatorOnly(RolePermission):
     def has_permission(self, request, view):
         return super().has_permission(request, view) and request.user.role == "operator"
-
-
-def validate_upload(file):
-    if not file or file.size > 10 * 1024 * 1024:
-        raise ValidationError("فایل باید حداکثر ۱۰ مگابایت باشد.")
-    ext = file.name.rsplit(".", 1)[-1].lower()
-    data = file.read()
-    file.seek(0)
-    if ext == "pdf":
-        if not data.startswith(b"%PDF-") or b"%%EOF" not in data[-2048:]:
-            raise ValidationError("ساختار PDF معتبر نیست.")
-    elif ext in ["jpg", "jpeg", "png"]:
-        try:
-            with Image.open(BytesIO(data)) as image:
-                if (
-                    image.format not in ["JPEG", "PNG"]
-                    or image.width * image.height > 30_000_000
-                ):
-                    raise ValueError()
-                if (ext == "png") != (image.format == "PNG"):
-                    raise ValueError()
-                image.verify()
-        except (
-            UnidentifiedImageError,
-            OSError,
-            ValueError,
-            Image.DecompressionBombError,
-        ):
-            raise ValidationError("تصویر معتبر PNG یا JPG انتخاب کنید.")
-    else:
-        raise ValidationError("فقط PDF، PNG و JPG پذیرفته می‌شود.")
-    return file
-
-
-def validate_identity_image(file):
-    formats = {"jpg": "JPEG", "jpeg": "JPEG", "png": "PNG", "webp": "WEBP"}
-    expected = formats.get(file.name.rsplit(".", 1)[-1].lower()) if file else None
-    if expected:
-        try:
-            with Image.open(file, formats=[expected]) as image:
-                if image.width * image.height > 30_000_000:
-                    raise ValueError()
-                image.verify()
-            return file
-        except (OSError, ValueError, Image.DecompressionBombError):
-            pass
-        finally:
-            file.seek(0)
-    raise ValidationError("تصویر معتبر JPG، PNG یا WEBP انتخاب کنید.")
 
 
 class ProfileSerializer(LocalizedInputSerializer):
@@ -281,9 +231,9 @@ def credential_upload(request):
         raise ValidationError("برای هر بخش یک تصویر انتخاب کنید.")
     raw_file = request.FILES["file"]
     file = (
-        validate_identity_image(raw_file)
+        validate_image_upload(raw_file)
         if profile.license_number or kind == "license_selfie"
-        else validate_upload(raw_file)
+        else validate_document_upload(raw_file)
     )
     doc, _ = DriverCredential.objects.update_or_create(
         driver=user,
@@ -319,13 +269,7 @@ def avatar(request):
         profile.avatar = None
         profile.save(update_fields=["avatar"])
         return Response(profile_data(request.user))
-    uploaded = request.FILES.get("file")
-    if not uploaded or uploaded.size > 5 * 1024 * 1024:
-        raise ValidationError("حجم عکس باید کمتر از ۵ مگابایت باشد.")
-    ext = uploaded.name.rsplit(".", 1)[-1].lower()
-    if ext not in ["jpg", "jpeg", "png"]:
-        raise ValidationError("فقط فایل تصویری مجاز است.")
-    validate_upload(uploaded)
+    uploaded = validate_image_upload(request.FILES.get("file"))
     profile.avatar = uploaded
     profile.save(update_fields=["avatar"])
     return Response(profile_data(request.user))
@@ -349,7 +293,8 @@ def credential_download(request, pk):
     try:
         return FileResponse(
             doc.file.open("rb"), as_attachment=request.query_params.get("preview") != "1",
-            filename=doc.original_name, headers={"Cache-Control": "private, no-store"}
+            filename=doc.original_name, content_type=image_content_type(doc.file.name),
+            headers={"Cache-Control": "private, no-store"},
         )
     except FileNotFoundError as error:
         from rest_framework.exceptions import NotFound

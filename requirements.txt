@@ -3,6 +3,9 @@ djangorestframework>=3.16,<3.17
 drf-spectacular>=0.28,<0.30
 mysqlclient>=2.2.7,<3
 Pillow>=11.0,<13
+pillow-heif>=1.8,<1.9
+resvg-py>=0.6,<0.7
+defusedxml>=0.7,<1
 gunicorn>=23,<24; sys_platform != 'win32'
 python-dotenv>=1,<2
 coverage>=7,<8

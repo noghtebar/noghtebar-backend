@@ -23,6 +23,7 @@ from rest_framework.exceptions import ValidationError as ReviewValidationError
 from .operations import IDENTITY_PAIRS, required_credentials, driver_position, review_single_credential
 from .services import audit, mark_dossier_seen
 from .user_admin import AlamutUserAdmin
+from .uploads import image_content_type
 from .verification_order import DRIVER_CASE_TIME, dossier_order
 from .models import *
 
@@ -168,9 +169,7 @@ class DossierAdmin(CapabilityAdmin):
         photo = case.user.profile_photo if case else None
         if not photo:
             raise Http404
-        mime_type = {
-            "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp",
-        }.get(photo.name.rsplit(".", 1)[-1].lower())
+        mime_type = image_content_type(photo.name)
         try:
             return FileResponse(
                 photo.open("rb"),
@@ -471,6 +470,7 @@ class InspectionAdmin(CapabilityAdmin):
 @admin.register(Shipment)
 class ShipmentAdmin(CapabilityAdmin):
     capability = "dispatch"
+    exclude = ("operator_price", "price_status")
     change_form_template = "admin/alamut_record_detail.html"
     list_display = (
         "title", "code", "registered_at", "shipment_status", "owner_name",
@@ -523,7 +523,6 @@ class ShipmentAdmin(CapabilityAdmin):
 
 for capability, models in {
     "dispatch": [
-        Offer,
         ShipmentEvent,
         Incident,
     ],

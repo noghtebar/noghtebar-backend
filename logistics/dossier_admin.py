@@ -11,11 +11,12 @@ from .models import DriverCredential, DriverProfile, OwnerIdentity, OwnerKycFile
 from .name_forms import FullNameField, combine_posted_name, name_parts
 from .operations import (
     IDENTITY_PAIRS, ProfileSerializer, required_credentials, validate_driver_dossier_details,
-    validate_driver_national_id_claim, validate_identity_image,
+    validate_driver_national_id_claim,
 )
 from .serializers import UserSerializer, VehicleSerializer
 from .services import audit, owner_identity_fields_complete
 from .vehicle_matching import capacity_tenths
+from .uploads import IMAGE_UPLOAD_ACCEPT, IMAGE_UPLOAD_MAX_BYTES, validate_image_upload
 
 
 USER_FIELDS = ("email", "postal_code", "company")
@@ -82,7 +83,8 @@ class DossierCorrectionForm(forms.Form):
             self.fields[f"file_{kind}"] = forms.FileField(
                 label=f"جایگزینی تصویر {label}", required=False,
                 widget=forms.ClearableFileInput(attrs={
-                    "accept": "image/jpeg,image/png", "data-draft-photo": token_field,
+                    "accept": IMAGE_UPLOAD_ACCEPT, "data-draft-photo": token_field,
+                    "data-max-bytes": IMAGE_UPLOAD_MAX_BYTES,
                 }),
             )
 
@@ -128,7 +130,7 @@ class DossierCorrectionForm(forms.Form):
             or ((uploads or identity_changed) and case.status in ("approved", "rejected"))
         )
         try:
-            uploads = {kind: validate_identity_image(file) for kind, file in uploads.items()}
+            uploads = {kind: validate_image_upload(file) for kind, file in uploads.items()}
             if payloads["user"]:
                 serializer = UserSerializer(user, data=payloads["user"], partial=True)
                 serializer.is_valid(raise_exception=True)

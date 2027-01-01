@@ -6,6 +6,7 @@ from django.contrib.auth.models import AbstractUser
 from django.core.validators import MinValueValidator, RegexValidator, MaxValueValidator
 from django.utils.crypto import salted_hmac
 from .input_validation import MOBILE_PATTERN, SMART_CARD_PATTERN
+from .uploads import image_content_type
 
 
 def default_capabilities():
@@ -351,6 +352,7 @@ class Shipment(models.Model):
     cancel_reason = models.CharField(
         max_length=1000, blank=True, default="", verbose_name="دلیل لغو"
     )
+    # Retained for historical price negotiations. No active workflow writes these fields.
     operator_price = models.PositiveBigIntegerField(
         null=True, blank=True, verbose_name="قیمت پیشنهادی اپراتور"
     )
@@ -436,6 +438,8 @@ class Shipment(models.Model):
 
 
 class Offer(models.Model):
+    """Archived driver fare offers from the former negotiation workflow."""
+
     shipment = models.ForeignKey(
         Shipment,
         on_delete=models.CASCADE,
@@ -573,7 +577,7 @@ class Document(models.Model):
 
     @property
     def is_image(self):
-        return self.file.name.lower().endswith((".jpg", ".jpeg", ".png"))
+        return bool(image_content_type(self.file.name))
 
     class Meta:
         verbose_name = "سند بار"

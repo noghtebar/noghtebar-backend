@@ -16,7 +16,7 @@
     const toNumber = (value) => toAscii(value).replace(/٫/g, ".");
     const nameField = /(?:^|[-_])(?:first_name|last_name|full_name|recipient_name|emergency_name)$/;
     const digitField = /(?:^|[-_])(?:phone|postal_code|national_id|license_number|smart_card_number)$/;
-    const amountNames = ["price", "operator_price", "amount", "cargo_value", "recorded_cargo_value", "penalty_amount"];
+    const amountNames = ["price", "amount", "cargo_value", "recorded_cargo_value", "penalty_amount"];
     const toAmount = (value) => toNumber(value).replace(/[,٬\s]/g, "");
     const groupAmount = (value) => {
         const raw = toAmount(value);

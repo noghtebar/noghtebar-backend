@@ -9,6 +9,7 @@ from django.http import FileResponse, HttpResponse
 from django.http.request import split_domain_port
 from django.middleware.csrf import get_token
 from django.shortcuts import get_object_or_404
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.views.decorators.csrf import csrf_protect
@@ -26,8 +27,8 @@ from rest_framework.views import APIView
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiParameter
 from drf_spectacular.types import OpenApiTypes
 from .realtime import enqueue, notify_document_rejection, notify_one, notify_many
-from .operations import validate_identity_image
 from .draft_photos import PHOTO_LIMIT, consume_photos, draft_photo_deadline
+from .uploads import image_content_type, validate_document_upload, validate_image_upload
 from .schema import *
 from .models import *
 from .verification_order import DRIVER_CASE_TIME, account_review_order, dossier_order
@@ -242,7 +243,6 @@ def shipment_scope(user, market=True):
         "owner", "driver", "inspector", "rating"
     ).prefetch_related(
         "events__actor",
-        "offers__driver",
         "inspections__inspector",
         "documents",
         "locations",
@@ -261,24 +261,7 @@ def shipment_scope(user, market=True):
     return qs.none()
 
 
-def validate_shipment_document(file, *, image_only=False):
-    if not file or file.size > 10 * 1024 * 1024:
-        raise ValidationError("فایل معتبر با حجم حداکثر ۱۰ مگابایت انتخاب کنید.")
-    ext = file.name.rsplit(".", 1)[-1].lower()
-    signature = file.read(12)
-    file.seek(0)
-    if (ext in ("jpg", "jpeg") and signature.startswith(b"\xff\xd8\xff")) or (
-        ext == "png" and signature.startswith(b"\x89PNG\r\n\x1a\n")
-    ):
-        return file
-    if image_only:
-        raise ValidationError("فقط تصاویر JPG و PNG معتبر پذیرفته می‌شوند.")
-    if ext == "pdf" and signature.startswith(b"%PDF-"):
-        return file
-    raise ValidationError("فقط PDF، JPG و PNG معتبر پذیرفته می‌شود.")
-
-
-@api_view(["POST", "DELETE"])
+@api_view(["GET", "POST", "DELETE"])
 @transaction.atomic
 def draft_photo(request, purpose, token=None):
     actor = request.user
@@ -288,16 +271,20 @@ def draft_photo(request, purpose, token=None):
     )
     if not (owner_upload or dossier_upload):
         raise PermissionDenied()
-    user = User.objects.select_for_update().get(pk=request.user.pk)
-    photos = DraftPhoto.objects.filter(owner=user, purpose=purpose)
+    photos = DraftPhoto.objects.filter(owner=actor, purpose=purpose)
     cutoff = draft_photo_deadline()
+    if request.method == "GET":
+        photo = get_object_or_404(photos, pk=token, created_at__gte=cutoff)
+        return HttpResponse(
+            bytes(photo.content), content_type=image_content_type(photo.name) or "application/octet-stream",
+            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        )
+    user = User.objects.select_for_update().get(pk=actor.pk)
     if request.method == "DELETE":
         if token is not None:
             photos.filter(pk=token).delete()
         return Response(status=204)
-    image = validate_shipment_document(request.FILES.get("file"), image_only=True)
-    if dossier_upload:
-        image = validate_identity_image(image)
+    image = validate_image_upload(request.FILES.get("file"))
     stem, suffix = image.name.rsplit(".", 1)
     name = f"{stem[:175]}.{suffix}"
     if token is None:
@@ -313,7 +300,9 @@ def draft_photo(request, purpose, token=None):
         photo.content = image.read()
         photo.created_at = timezone.now()
         photo.save(update_fields=["name", "content", "created_at"])
-    return Response({"id": photo.pk}, status=201)
+    preview_url = reverse("draft-photo-detail", args=[purpose, photo.pk])
+    revision = int(photo.created_at.timestamp() * 1_000_000)
+    return Response({"id": photo.pk, "preview_url": f"{preview_url}?v={revision}"}, status=201)
 
 
 def attach_shipment_draft_photos(request, shipment):
@@ -495,34 +484,6 @@ class ShipmentViewSet(viewsets.ModelViewSet):
         response["Content-Disposition"] = f'attachment; filename="dossier-{shipment.code}.html"'
         return response
 
-    @extend_schema(request=OfferSerializer, responses={201: OfferSerializer})
-    @action(detail=True, methods=["post"])
-    @transaction.atomic
-    def offer(self, request, pk=None):
-        if request.user.role != "driver" or not request.user.verified:
-            raise PermissionDenied("ثبت پیشنهاد به راننده احراز شده نیاز دارد.")
-        if not driver_documents_valid(request.user):
-            raise PermissionDenied("پرونده مدارک راننده باید معتبر و تأیید شده باشد.")
-        obj = self.get_object()
-        shipment = Shipment.objects.select_for_update().get(pk=obj.pk)
-        driver = User.objects.select_for_update().get(pk=request.user.pk)
-        if not driver_market_enabled(driver):
-            raise PermissionDenied("پرونده مدارک راننده باید معتبر و تأیید شده باشد.")
-        if shipment.status != "approved":
-            raise ValidationError("این بار پیشنهاد نمی‌پذیرد.")
-        if Offer.objects.filter(shipment=shipment, driver=request.user).exists():
-            raise ValidationError("پیشنهاد شما قبلاً ثبت شده است.")
-        serializer = OfferSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        serializer.save(shipment=shipment, driver=request.user)
-        audit(request.user, "offer.create", shipment)
-        notify_one(
-            user=shipment.owner,
-            shipment=shipment,
-            title="پیشنهاد جدید برای " + shipment.code,
-        )
-        return Response(serializer.data, status=201)
-
     @extend_schema(request=AssignRequest, responses=ShipmentSerializer)
     @action(detail=True, methods=["post"])
     def assign(self, request, pk=None):
@@ -533,14 +494,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         driver = get_object_or_404(User, pk=serializer.validated_data["driver"])
         inspector = get_object_or_404(User, pk=serializer.validated_data["inspector"])
-        offer = shipment.offers.filter(driver=driver).first()
-        result = assign(
-            shipment.pk,
-            request.user,
-            driver,
-            inspector,
-            offer.amount if offer else None,
-        )
+        result = assign(shipment.pk, request.user, driver, inspector)
         return Response(self.get_serializer(result).data)
 
     @extend_schema(request=AssignInspectorRequest, responses=ShipmentSerializer)
@@ -636,7 +590,7 @@ class ShipmentViewSet(viewsets.ModelViewSet):
         shipment = self.get_object()
         if request.user.role == "driver" and shipment.driver_id != request.user.pk:
             raise PermissionDenied()
-        file = validate_shipment_document(request.FILES.get("file"))
+        file = validate_document_upload(request.FILES.get("file"), require_pdf_eof=False)
         doc = Document.objects.create(
             shipment=shipment, uploaded_by=request.user, file=file, name=file.name[:180]
         )
@@ -777,54 +731,6 @@ class ShipmentViewSet(viewsets.ModelViewSet):
                 body=body[:180],
             )
         return Response(self._message_rows(shipment, user, channel))
-
-    @extend_schema(request=None, responses=ShipmentSerializer)
-    @action(detail=True, methods=["post"], url_path="operator-price")
-    @transaction.atomic
-    def operator_price(self, request, pk=None):
-        if request.user.role != "operator":
-            raise PermissionDenied("فقط اپراتور می‌تواند قیمت نهایی پیشنهاد کند.")
-        shipment = Shipment.objects.select_for_update().get(pk=self.get_object().pk)
-        if shipment.status not in ["pending", "approved", "assigned"]:
-            raise ValidationError("در این مرحله قیمت قابل پیشنهاد نیست.")
-        try:
-            amount = int(request.data.get("amount"))
-        except (TypeError, ValueError):
-            raise ValidationError("مبلغ معتبر وارد کنید.")
-        if amount < 1000:
-            raise ValidationError("مبلغ پیشنهاد خیلی کم است.")
-        shipment.operator_price = amount
-        shipment.price_status = "proposed"
-        shipment.save(update_fields=["operator_price", "price_status", "updated_at"])
-        notify_one(
-            user=shipment.owner,
-            shipment=shipment,
-            title=f"{shipment.code} · قیمت نهایی پیشنهاد شد",
-            body="قیمت پیشنهادی اپراتور را در جزئیات بار تأیید یا رد کنید.",
-        )
-        audit(request.user, "shipment.operator_price", shipment, {"amount": amount})
-        return Response(self.get_serializer(shipment).data)
-
-    @extend_schema(request=None, responses=ShipmentSerializer)
-    @action(detail=True, methods=["post"], url_path="price-response")
-    @transaction.atomic
-    def price_response(self, request, pk=None):
-        shipment = Shipment.objects.select_for_update().get(pk=self.get_object().pk)
-        if request.user.role != "owner" or shipment.owner_id != request.user.id:
-            raise PermissionDenied()
-        if shipment.price_status != "proposed" or not shipment.operator_price:
-            raise ValidationError("پیشنهاد قیمتی برای تأیید وجود ندارد.")
-        accept = request.data.get("accept") in [True, "true", "1", 1]
-        shipment.price_status = "accepted" if accept else "rejected"
-        if accept:
-            shipment.price = shipment.operator_price
-        shipment.save(update_fields=["price_status", "price", "updated_at"])
-        event(
-            shipment,
-            request.user,
-            "قیمت اپراتور تأیید شد." if accept else "قیمت اپراتور رد شد.",
-        )
-        return Response(self.get_serializer(shipment).data)
 
     @extend_schema(request=None, responses=ShipmentSerializer)
     @action(detail=True, methods=["post"])
@@ -1017,7 +923,7 @@ def download(request, pk):
     )
     try:
         inline = doc.is_image and request.query_params.get("preview") == "1"
-        content_type = "image/png" if doc.file.name.lower().endswith(".png") else "image/jpeg"
+        content_type = image_content_type(doc.file.name)
         return FileResponse(doc.file.open("rb"), as_attachment=not inline, filename=doc.name,
                             content_type=content_type if inline else None,
                             headers={"Cache-Control": "private, no-store"})
@@ -1046,7 +952,7 @@ def manage_shipment_photo(request, pk):
         transaction.on_commit(lambda: previous.delete(save=False), robust=True)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
-    replacement = validate_shipment_document(request.FILES.get("file"), image_only=True)
+    replacement = validate_image_upload(request.FILES.get("file"))
     doc.file = replacement
     doc.name = replacement.name[:180]
     doc.save(update_fields=["file", "name"])
@@ -1066,6 +972,7 @@ def complaint_photo(request, pk):
             photo.file.open("rb"),
             as_attachment=request.query_params.get("preview") != "1",
             filename=photo.file.name.rsplit("/", 1)[-1],
+            content_type=image_content_type(photo.file.name),
             headers={"Cache-Control": "private, no-store"},
         )
     except FileNotFoundError as error:
@@ -1092,7 +999,7 @@ def manage_complaint_photo(request, pk):
         photo.delete()
         response = Response(status=status.HTTP_204_NO_CONTENT)
     else:
-        photo.file = validate_shipment_document(request.FILES.get("file"), image_only=True)
+        photo.file = validate_image_upload(request.FILES.get("file"))
         photo.save(update_fields=["file"])
         audit(request.user, "complaint.photo_replace", photo)
         response = Response(ComplaintPhotoSerializer(photo).data)
@@ -1111,8 +1018,10 @@ def owner_kyc_download(request, pk):
         mark_dossier_seen(request.user, document.identity)
         document.refresh_from_db()
     try:
-        return FileResponse(document.file.open("rb"), as_attachment=request.query_params.get("preview") != "1",
-                            headers={"Cache-Control": "private, no-store"})
+        return FileResponse(
+            document.file.open("rb"), as_attachment=request.query_params.get("preview") != "1",
+            content_type=image_content_type(document.file.name), headers={"Cache-Control": "private, no-store"},
+        )
     except FileNotFoundError as error:
         from rest_framework.exceptions import NotFound
 
@@ -1126,22 +1035,14 @@ def avatar(request):
         if not request.user.avatar:
             raise ValidationError("تصویری ثبت نشده است.")
         try:
-            return FileResponse(request.user.avatar.open("rb"))
+            return FileResponse(
+                request.user.avatar.open("rb"), content_type=image_content_type(request.user.avatar.name),
+            )
         except FileNotFoundError as error:
             from rest_framework.exceptions import NotFound
 
             raise NotFound("فایل تصویر پیدا نشد.") from error
-    file = request.FILES.get("file")
-    if not file or file.size > 5 * 1024 * 1024:
-        raise ValidationError("تصویر پروفایل حداکثر ۵ مگابایت است.")
-    signature = file.read(12)
-    file.seek(0)
-    ext = file.name.rsplit(".", 1)[-1].lower()
-    if not (
-        (ext in ["jpg", "jpeg"] and signature.startswith(b"\xff\xd8\xff"))
-        or (ext == "png" and signature.startswith(b"\x89PNG\r\n\x1a\n"))
-    ):
-        raise ValidationError("فقط JPG و PNG برای تصویر پروفایل پذیرفته می‌شود.")
+    file = validate_image_upload(request.FILES.get("file"))
     request.user.avatar = file
     request.user.save(update_fields=["avatar"])
     return Response(UserSerializer(request.user).data)
@@ -1395,17 +1296,7 @@ class ComplaintViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("بارگذاری مدرک فقط برای شکایت باز خودتان ممکن است.")
         if complaint.photos.count() >= 10:
             raise ValidationError("حداکثر ۱۰ تصویر برای هر شکایت مجاز است.")
-        file = request.FILES.get("file")
-        if not file or file.size > 10 * 1024 * 1024:
-            raise ValidationError("تصویر معتبر با حجم حداکثر ۱۰ مگابایت انتخاب کنید.")
-        ext = file.name.rsplit(".", 1)[-1].lower()
-        signature = file.read(12)
-        file.seek(0)
-        valid = (ext in ["jpg", "jpeg"] and signature.startswith(b"\xff\xd8\xff")) or (
-            ext == "png" and signature.startswith(b"\x89PNG\r\n\x1a\n")
-        )
-        if not valid:
-            raise ValidationError("فقط تصویر JPG و PNG معتبر پذیرفته می‌شود.")
+        file = validate_image_upload(request.FILES.get("file"))
         photo = ComplaintPhoto.objects.create(
             complaint=complaint, uploaded_by=request.user, file=file
         )
@@ -1477,7 +1368,7 @@ class OwnerIdentityViewSet(viewsets.ModelViewSet):
         previous = identity.files.filter(slot=slot).first()
         if replacing_rejected and previous and previous.review_status == "approved":
             raise PermissionDenied("این تصویر تأیید شده و نیازی به جایگزینی ندارد.")
-        file = validate_identity_image(request.FILES["file"])
+        file = validate_image_upload(request.FILES["file"])
         document, _ = OwnerKycFile.objects.update_or_create(
             identity=identity, slot=slot,
             defaults={"file": file, "review_status": "pending", "review_note": ""},
@@ -1783,7 +1674,10 @@ def waybill_download(request, pk):
     if not waybill or not waybill.photo or not allowed:
         raise PermissionDenied()
     try:
-        return FileResponse(waybill.photo.open("rb"), as_attachment=False, filename=waybill.photo_name or "waybill")
+        return FileResponse(
+            waybill.photo.open("rb"), as_attachment=False, filename=waybill.photo_name or "waybill",
+            content_type=image_content_type(waybill.photo.name),
+        )
     except FileNotFoundError as error:
         from rest_framework.exceptions import NotFound
 
@@ -1940,8 +1834,9 @@ def delivery_photo_download(request, pk):
         DeliveryPhoto.objects.select_related("shipment"), pk=pk, shipment__driver=request.user
     )
     filename = photo.file.name.rsplit("/", 1)[-1]
-    preview = request.query_params.get("preview") == "1" and filename.lower().endswith((".png", ".jpg", ".jpeg"))
-    return FileResponse(photo.file.open("rb"), as_attachment=not preview, filename=filename)
+    content_type = image_content_type(filename)
+    preview = request.query_params.get("preview") == "1" and bool(content_type)
+    return FileResponse(photo.file.open("rb"), as_attachment=not preview, filename=filename, content_type=content_type)
 
 
 @extend_schema(responses=OpenApiTypes.BINARY)
@@ -1957,5 +1852,6 @@ def inspection_photo_download(request, pk):
     if not allowed:
         raise PermissionDenied()
     filename = photo.file.name.rsplit("/", 1)[-1]
-    preview = request.query_params.get("preview") == "1" and filename.lower().endswith((".png", ".jpg", ".jpeg"))
-    return FileResponse(photo.file.open("rb"), as_attachment=not preview, filename=filename)
+    content_type = image_content_type(filename)
+    preview = request.query_params.get("preview") == "1" and bool(content_type)
+    return FileResponse(photo.file.open("rb"), as_attachment=not preview, filename=filename, content_type=content_type)

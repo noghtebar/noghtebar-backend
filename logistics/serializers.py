@@ -219,15 +219,6 @@ class EventSerializer(serializers.ModelSerializer):
         fields = ["id", "status", "note", "created_at", "actor_name"]
 
 
-class OfferSerializer(serializers.ModelSerializer):
-    driver_name = serializers.CharField(source="driver.get_full_name", read_only=True)
-
-    class Meta:
-        model = Offer
-        fields = ["id", "driver", "driver_name", "amount", "note", "created_at"]
-        read_only_fields = ["id", "driver", "created_at"]
-
-
 def delivery_photo_data(photo):
     return {
         "id": photo.pk,
@@ -351,7 +342,6 @@ class ShipmentSerializer(LocalizedInputSerializer):
         source="inspector.get_full_name", read_only=True, default=""
     )
     events = EventSerializer(many=True, read_only=True)
-    offers = serializers.SerializerMethodField()
     inspections = serializers.SerializerMethodField()
     documents = DocumentSerializer(many=True, read_only=True)
     locations = serializers.SerializerMethodField()
@@ -370,13 +360,6 @@ class ShipmentSerializer(LocalizedInputSerializer):
     @extend_schema_field(LocationSerializer(many=True))
     def get_locations(self, obj):
         return LocationSerializer(obj.locations.all()[:50], many=True).data
-
-    @extend_schema_field(OfferSerializer(many=True))
-    def get_offers(self, obj):
-        offers = obj.offers.all()
-        if self.context["request"].user.role == "driver":
-            offers = offers.filter(driver=self.context["request"].user)
-        return OfferSerializer(offers, many=True).data
 
     def to_representation(self, obj):
         from django.core.exceptions import ObjectDoesNotExist
@@ -489,7 +472,6 @@ class ShipmentSerializer(LocalizedInputSerializer):
                 "origin_lng",
                 "destination_lat",
                 "destination_lng",
-                "operator_price",
             ):
                 if data.get(key) == "":
                     data[key] = None
@@ -548,10 +530,6 @@ class ShipmentSerializer(LocalizedInputSerializer):
             value("destination"), value("destination_province")
         ):
             raise serializers.ValidationError("مبدأ و مقصد باید متفاوت باشند.")
-
-        for field in ("length_m", "width_m", "height_m"):
-            if data.get(field) is not None and data[field] > 20:
-                raise serializers.ValidationError({field: "ابعاد بار باید حداکثر ۲۰ متر باشد."})
 
         self_recipient = data.pop("recipient_is_self", None)
         if not self_recipient and (self.instance is None or not self.partial):
@@ -638,7 +616,7 @@ class ShipmentSerializer(LocalizedInputSerializer):
 
     class Meta:
         model = Shipment
-        fields = "__all__"
+        exclude = ("operator_price", "price_status")
         extra_kwargs = {
             "recipient_name": {"required": False},
             "recipient_phone": {"required": False},
@@ -654,8 +632,6 @@ class ShipmentSerializer(LocalizedInputSerializer):
             "created_at",
             "updated_at",
             "cancel_reason",
-            "operator_price",
-            "price_status",
             "hold_resume",
             "waybill_code",
             "waybill_sent_at",

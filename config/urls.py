@@ -23,7 +23,7 @@ router.register("addresses", o.AddressViewSet, basename="addresses")
 router.register("owner-identity", v.OwnerIdentityViewSet, basename="owner-identity")
 urlpatterns = [
     path("api/draft-photos/<str:purpose>/", v.draft_photo, name="draft-photo"),
-    path("api/draft-photos/<str:purpose>/<uuid:token>/", v.draft_photo),
+    path("api/draft-photos/<str:purpose>/<uuid:token>/", v.draft_photo, name="draft-photo-detail"),
     path("api/push/subscriptions/", push_subscriptions),
     path("api/security/status/", s.security_status),
     path("api/security/mfa/setup/", s.mfa_setup),

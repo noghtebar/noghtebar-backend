@@ -8,6 +8,7 @@ from rest_framework.exceptions import ValidationError, PermissionDenied
 from .realtime import enqueue, invalidate_panel, notify_many, notify_one
 from .input_validation import digits_ok, national_id_ok, normalize_digits
 from .models import *
+from .uploads import validate_image_upload
 
 ACTIVE_TRIP = [
     "assigned",
@@ -227,8 +228,6 @@ def transition(shipment_id, user, target, note=""):
         ):
             raise ValidationError("برای بار حساس، تخصیص متصدی الزامی است.")
         if target in ["in_transit", "completed"]:
-            if target == "completed" and shipment.price is None:
-                raise ValidationError("ابتدا کرایهٔ محموله را تعیین کنید.")
             stage = "loading" if target == "in_transit" else "delivery"
             latest = shipment.current_inspections.filter(stage=stage).first()
             if not latest or not latest.passed:
@@ -247,7 +246,7 @@ def transition(shipment_id, user, target, note=""):
     if target == "approved" and shipment.offer_expires_at is None:
         shipment.offer_expires_at = timezone.now() + timedelta(hours=6)
         shipment.save(update_fields=["offer_expires_at", "updated_at"])
-    if target == "completed":
+    if target == "completed" and shipment.price is not None:
         Invoice.objects.get_or_create(
             shipment=shipment, defaults={"amount": shipment.price}
         )
@@ -262,7 +261,7 @@ def transition(shipment_id, user, target, note=""):
 
 
 @transaction.atomic
-def assign(shipment_id, user, driver, inspector, amount=None):
+def assign(shipment_id, user, driver, inspector):
     if user.role != "operator":
         raise PermissionDenied()
     shipment = Shipment.objects.select_for_update().get(pk=shipment_id)
@@ -270,8 +269,6 @@ def assign(shipment_id, user, driver, inspector, amount=None):
     driver = User.objects.select_for_update().get(pk=driver.pk)
     if shipment.status != "approved":
         raise ValidationError("ابتدا بار را تأیید کنید.")
-    if shipment.price is None and amount is None:
-        raise ValidationError("برای تخصیص، ابتدا کرایه را تعیین کنید یا راننده‌ای را انتخاب کنید که پیشنهاد کرایه ثبت کرده است.")
     if driver.role != "driver" or not driver.is_active or not driver.verified:
         raise ValidationError("راننده باید فعال و احراز شده باشد.")
     if not driver_documents_valid(driver):
@@ -289,8 +286,6 @@ def assign(shipment_id, user, driver, inspector, amount=None):
     shipment.driver = driver
     shipment.inspector = inspector
     shipment.status = "assigned"
-    if amount is not None:
-        shipment.price = amount
     shipment.save()
     event(shipment, user, "راننده و متصدی به محموله تخصیص داده شدند.")
     invalidate_offer(shipment)
@@ -371,12 +366,7 @@ def save_waybill_photo(shipment_id, user, photo):
     shipment = Shipment.objects.select_for_update().get(pk=shipment_id)
     if not shipment.waybill_verified_at:
         raise ValidationError("اول راننده باید کد بارنامه را تأیید کند.")
-    if not photo:
-        raise ValidationError("عکس بارنامه را انتخاب کنید.")
-    if photo.size > 5 * 1024 * 1024:
-        raise ValidationError("حجم عکس بارنامه بیشتر از ۵ مگابایت است.")
-    if photo.content_type not in ["image/jpeg", "image/png", "image/webp"]:
-        raise ValidationError("عکس بارنامه باید JPG، PNG یا WEBP باشد.")
+    photo = validate_image_upload(photo)
     shipment.waybill_photo = photo
     shipment.save(update_fields=["waybill_photo"])
     waybill = Waybill.objects.filter(shipment=shipment).first()

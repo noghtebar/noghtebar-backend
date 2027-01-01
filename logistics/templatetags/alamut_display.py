@@ -5,6 +5,7 @@ from logistics.admin_localization import (
     tractor_label, trailer_label, vehicle_capacity_label,
 )
 from logistics.inspector_flow import inspection_review_rows
+from logistics.uploads import IMAGE_UPLOAD_ACCEPT, image_content_type
 
 register = template.Library()
 register.filter("jalali_time", admin_time)
@@ -13,6 +14,12 @@ register.filter("trailer_label", trailer_label)
 register.filter("quantity_label", quantity_label)
 register.filter("shipment_status_label", shipment_status_label)
 register.filter("vehicle_capacity", vehicle_capacity_label)
+register.filter("image_content_type", image_content_type)
+
+
+@register.simple_tag
+def image_upload_accept():
+    return IMAGE_UPLOAD_ACCEPT
 
 
 @register.filter

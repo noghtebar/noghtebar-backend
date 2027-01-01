@@ -79,6 +79,7 @@ class DriverFlowTests(TestCase):
     def test_owner_can_register_a_shipment_for_their_own_account(self):
         owner = self.users["owner"]
         payload = self.payload(
+            weight="27.1",
             tractor_type="trailer",
             trailer_variants=["flatbed"],
             origin_province="تهران",
@@ -98,6 +99,7 @@ class DriverFlowTests(TestCase):
         own = self.post("shipments/", {**payload, "recipient_is_self": True})
         self.assertEqual(own.status_code, 201, own.data)
         shipment = Shipment.objects.get(pk=own.data["id"])
+        self.assertEqual(str(shipment.weight), "27.10")
         self.assertEqual(shipment.recipient_name, owner.get_full_name() or owner.phone)
         self.assertEqual(shipment.recipient_phone, owner.phone)
         self.assertEqual(shipment.recipient_national_id, owner.national_id)
@@ -301,17 +303,17 @@ class DriverFlowTests(TestCase):
         response = self.client.get("/api/shipments/?tab=offered")
         self.assertEqual([row["id"] for row in response.data["results"]], [matching.pk])
 
-    def test_owner_registration_validates_legacy_limits_and_recipient(self):
+    def test_owner_registration_allows_oversized_dimensions_and_validates_recipient(self):
         payload = self.payload(
             tractor_type="trailer", trailer_variants=["flatbed", "edged"],
             cargo_type="سایر", cargo_note="قطعات صنعتی",
             origin_province="تهران", origin_zone="غرب و شمال غرب",
             origin_lat=35.71, origin_lng=51.33, destination_province="خراسان رضوی",
-            length_m="20.00", recipient_is_self=False,
+            length_m="22.00", width_m="500.25", height_m="9999.99", recipient_is_self=False,
             recipient_national_id="۱۲۳۴۵۶۷۸۹۱", recipient_postal_code="۱۳۴۷۶۹۸۲۱۴",
         )
         for field, invalid in (
-            ("length_m", "20.01"), ("width_m", 0), ("height_m", -1),
+            ("length_m", "22.001"), ("width_m", 0), ("height_m", -1),
             ("origin_zone", "نامعتبر"), ("origin_lat", 30.1),
             ("trailer_variants", ["covered"]), ("recipient_postal_code", "1234567890"),
             ("recipient_national_id", "1234567890"),
@@ -322,6 +324,8 @@ class DriverFlowTests(TestCase):
                 self.assertIn(field, response.data)
         created = self.post("shipments/", payload)
         self.assertEqual(created.status_code, 201, created.data)
+        for field in ("length_m", "width_m", "height_m"):
+            self.assertEqual(created.data[field], payload[field])
         self.assertEqual(created.data["trailer_variants"], ["flatbed", "edged"])
         self.assertEqual(created.data["recipient_national_id"], "1234567891")
         self.assertEqual(created.data["recipient_postal_code"], "1347698214")

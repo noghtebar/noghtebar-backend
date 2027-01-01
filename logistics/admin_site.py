@@ -10,7 +10,7 @@ from django.contrib.auth import authenticate
 from django.contrib.auth.decorators import login_not_required
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Count, Min, Prefetch, Q
+from django.db.models import Count, Min, Q
 from django.utils import timezone
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
@@ -39,7 +39,6 @@ from .models import (
     Lead,
     Notification,
     RealtimeEvent,
-    Offer,
     Shipment,
     Ticket,
     User,
@@ -58,7 +57,7 @@ OPERATION_MODELS = {
     "ticket": (Ticket, None),
 }
 OPERATION_ACTIONS = {
-    "shipment": {"transition", "assign", "assign_inspector", "replace", "inspection_decision", "waybill_issue", "waybill_photo", "operator_price"},
+    "shipment": {"transition", "assign", "assign_inspector", "replace", "inspection_decision", "waybill_issue", "waybill_photo"},
     "incident": {"resolve"},
     "invoice": {"payment"},
     "lead": {"activity"},
@@ -417,8 +416,6 @@ class AlamutAdminSite(admin.AdminSite):
                     request.POST.get("record")
                 )
                 action = request.POST.get("action")
-                if action == "operator_price" and "dispatch" not in caps:
-                    raise PermissionDenied
                 payload = {
                     key: value
                     for key, value in request.POST.items()
@@ -428,7 +425,6 @@ class AlamutAdminSite(admin.AdminSite):
                     "transition": f"/api/shipments/{identifier}/transition/",
                     "assign": f"/api/shipments/{identifier}/assign/",
                     "assign_inspector": f"/api/shipments/{identifier}/assign-inspector/",
-                    "operator_price": f"/api/shipments/{identifier}/operator-price/",
                     "replace": f"/api/shipments/{identifier}/replace/",
                     "payment": f"/api/invoices/{identifier}/payments/",
                     "reply": f"/api/tickets/{identifier}/reply/",
@@ -527,14 +523,6 @@ class AlamutAdminSite(admin.AdminSite):
         if "dispatch" in caps and section in (None, "shipment"):
             shipments = list(operations_for(
                 Shipment.objects.select_related("owner", "driver", "inspector")
-                .prefetch_related(
-                    Prefetch(
-                        "offers",
-                        queryset=Offer.objects.select_related("driver").order_by(
-                            "amount", "pk"
-                        ),
-                    )
-                )
                 .order_by("-created_at", "-pk"), selected,
             ))
             status_labels = dict(Shipment.Status.choices)

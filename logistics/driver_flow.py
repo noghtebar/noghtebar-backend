@@ -39,6 +39,7 @@ from .models import (
 )
 from .places import CITIES, CITY_PAIRS, DRIVER_CITIES, PROVINCE_CITIES, city_key, haversine, lookup, route_city_key
 from .vehicle_matching import matching_shipments, vehicle_matches
+from .uploads import validate_document_upload
 from .services import (
     invalidate_offer,
     ACTIVE_TRIP,
@@ -130,8 +131,6 @@ def accept_shipment(user, shipment_id):
     shipment = _lock_market(shipment_id)
     if shipment.status != "approved" or shipment.driver_id:
         raise ValidationError("این بار دیگر قابل قبول نیست.")
-    if shipment.price is None:
-        raise ValidationError("کرایه هنوز تعیین نشده است. می‌توانید پیشنهاد کرایه ثبت کنید.")
     if shipment.offer_expires_at and shipment.offer_expires_at <= timezone.now():
         raise ValidationError("مهلت قبول این پیشنهاد تمام شده است.")
     if DriverPass.objects.filter(shipment=shipment, driver=driver).exists():
@@ -235,13 +234,11 @@ def verify_waybill(user, shipment_id, code):
 def save_waybill_photo(user, shipment_id, uploaded):
     if user.role != "operator":
         raise PermissionDenied()
-    from .operations import validate_upload
-
     shipment = Shipment.objects.select_for_update().get(pk=shipment_id)
     waybill = Waybill.objects.filter(shipment=shipment).first()
     if not waybill or not waybill.verified_at:
         raise ValidationError("ابتدا راننده باید کد بارنامه را تأیید کند.")
-    uploaded = validate_upload(uploaded)
+    uploaded = validate_document_upload(uploaded)
     waybill.photo = uploaded
     waybill.photo_name = uploaded.name[:180]
     waybill.save()
@@ -291,9 +288,7 @@ def add_delivery_photo(user, shipment_id, uploaded, photo_id=None):
     shipment = _driver_shipment(user, shipment_id)
     if shipment.status != "near_destination":
         raise ValidationError("عکس تحویل فقط نزدیک مقصد ثبت می‌شود.")
-    from .operations import validate_upload
-
-    uploaded = validate_upload(uploaded)
+    uploaded = validate_document_upload(uploaded)
     if photo_id is not None:
         photo = get_object_or_404(shipment.delivery_photos, pk=photo_id, uploaded_by=user)
         previous = photo.file

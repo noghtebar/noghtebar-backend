@@ -14,6 +14,7 @@ from .input_validation import MOBILE_ERROR, PERSONAL_NAME_ERROR, mobile_ok, norm
 from .realtime import notify_one
 from .models import AuditLog, Inspection, InspectionPhoto, InspectorAccount, Shipment, User
 from .services import audit, event
+from .uploads import image_content_type, validate_document_upload
 
 CHECKLIST = [
     {"key": "vehicle_present", "label": "خودرو در محل بارگیری حاضر است"},
@@ -96,7 +97,7 @@ def inspection_review_rows(report):
     for photo in report.photos.all():
         rows.append({
             "key": f"photo_{photo.pk}", "label": photo.get_kind_display(), "photo": photo,
-            "preview": photo.file.name.lower().endswith((".png", ".jpg", ".jpeg")),
+            "preview": bool(image_content_type(photo.file.name)),
         })
     for row in rows:
         row["decision"] = report.item_reviews.get(row["key"], "")
@@ -203,11 +204,7 @@ def save_inspection_photo(user, shipment_id, uploaded, kind, photo_id=None):
     shipment = _inspector_shipment(user, shipment_id)
     if kind not in PHOTO_KINDS:
         raise ValidationError("نوع عکس بازرسی معتبر نیست.")
-    from .operations import validate_upload
-
-    uploaded = validate_upload(uploaded)
-    if uploaded.size > 5 * 1024 * 1024:
-        raise ValidationError("حجم عکس بازرسی بیشتر از ۵ مگابایت است.")
+    uploaded = validate_document_upload(uploaded, pdf_max_mb=5)
     status = inspection_status(shipment)
     stage = "delivery" if status in ("near_destination", "delivered") else "loading"
     if status not in INSPECTION_STATUSES[stage]:
